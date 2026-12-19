@@ -8,6 +8,9 @@ env_tts = env.Clone()
 env_tts.Prepend (CPPPATH = [ './flite' ])
 env_tts.Prepend (CPPDEFINES = [ '-DCST_NO_SOCKETS' ])
 
+if "BIG_ENDIAN_ENABLED" in env["CPPDEFINES"]:
+	env_tts.Append(CPPDEFINES=["WORDS_BIGENDIAN"])
+
 env_tts.add_source_files(env.modules_sources, "./flite_src/**/**/*.c")
 
 if env["platform"] in ["windows"]:
