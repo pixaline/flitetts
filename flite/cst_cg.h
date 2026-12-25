@@ -46,9 +46,9 @@
 #ifndef _CST_CG_H__
 #define _CST_CG_H__
 
-/* Modified for Godot (2026): one structure for the voices of .flitevox files
-   and for the compact voices made from them, whose trees and numbers are used
-   where they lie: in memory, or as constants in the executable. */
+/* Modified for Godot (2026): one kind of voice, the compact file that
+   Kemoverse/VoiceTest/compact_voice.py makes. It is in memory whole, or stays in its
+   file and is read part by part while speaking. The dictionary is in it too. */
 
 #include "cst_hrg.h"
 #include "cst_lexicon.h"
@@ -66,15 +66,9 @@
 #define CST_CG_ROW_STR (CST_CG_MCEP * 4)
 #define CST_CG_ROW_VOICING (CST_CG_ROW - 1)
 
-/* How they are stored */
-#define CST_CG_SHAPE_16 1     /* unsigned short, from min over range */
-#define CST_CG_SHAPE_TABLE 3  /* 41 unsigned short, each two places in a table of 256 */
-#define CST_CG_SHAPE_8 8      /* unsigned char, from min over range */
-#define CST_CG_BLOCK 64       /* rows that lie together */
-
 /* A node of a tree. head: feature, then what is asked, then the node for "no",
    in 8, 8 and 16 bits; the node for "yes" is the next one. bits: a float, or the
-   number of a text or a row. A tree ends at a leaf on every way. */
+   number of a text or of a row of its type. A tree ends at a leaf on every way. */
 typedef struct cst_cg_node_struct {
     unsigned int head;
     unsigned int bits;
@@ -102,14 +96,21 @@ typedef struct cst_cg_phone_struct {
     const int *types;
 } cst_cg_phone;
 
-typedef struct cst_cg_model_struct {
-    int num_rows;
-    const unsigned char **blocks;     /* of CST_CG_BLOCK rows. NULL: read when needed */
-    const float * const *table;       /* CST_CG_SHAPE_TABLE */
-    long at;                          /* where the rows start for fetch() */
-} cst_cg_model;
+/* A type's part of the file: its trees, then its rows, a byte for each number */
+typedef struct cst_cg_type_struct {
+    const char *name;
+    float dur_mean, dur_stddev;
+    unsigned int at;                  /* in the file */
+    int f0_nodes, param_nodes, rows;
+} cst_cg_type;
 
-#define CST_CG_FETCH_SLOTS 12
+/* Where the parts come from */
+typedef struct cst_cg_source_struct {
+    const unsigned char *all;         /* the whole file, or NULL: then fetch() reads it */
+    int (*fetch)(void *from, unsigned int at, void *to, unsigned int bytes);
+    void (*close)(void *from);
+    void *from;
+} cst_cg_source;
 
 typedef struct cst_cg_db_struct {
     const char *name, *language, *copyright;
@@ -122,8 +123,10 @@ typedef struct cst_cg_db_struct {
     float me_h[CST_CG_STR][CST_CG_MAX_ME];
 
     int num_types;                    /* a third of a phone each */
-    const char **types;
-    const float *dur_mean, *dur_stddev;
+    const cst_cg_type *types;
+    int max_nodes;                    /* of a type's two trees together */
+    unsigned int dur_at;
+    int dur_nodes;
     int num_phones;
     const cst_cg_phone *phones;
 
@@ -131,32 +134,20 @@ typedef struct cst_cg_db_struct {
     const cst_cg_feat *feats;
     int num_strings;                  /* sorted */
     const char **strings;
-
-    int num_f0_models, num_param_models, num_dur_models;
-    const cst_cg_node ***f0_trees;    /* [model][type] */
-    const cst_cg_node ***param_trees;
-    const cst_cg_node **dur_trees;    /* [model] */
-    cst_cg_model *models;             /* [num_param_models] */
-    int shape, row_bytes;
     float min[CST_CG_ROW], range[CST_CG_ROW];
 
-    /* Rows that stay in the file: the last blocks that were read */
-    int (*fetch)(void *from, long at, void *to, long bytes);
-    void *fetch_from;
-    void (*fetch_close)(void *from);
-    unsigned char *slots;
-    int slot_model[CST_CG_FETCH_SLOTS], slot_block[CST_CG_FETCH_SLOTS];
-    unsigned int slot_used[CST_CG_FETCH_SLOTS], slot_clock;
+    cst_cg_source source;
+    cst_lexicon *lexicon;             /* its own */
+    cst_lts_rules *rules;
+    unsigned int rules_at, rules_bytes;
 
-    void *memory;                     /* everything above, freed at once */
+    struct cst_cg_memory_struct *memory;  /* everything above, and what was read last */
 } cst_cg_db;
 
 CST_VAL_USER_TYPE_DCLS(cg_db,cst_cg_db)
 void delete_cg_db(cst_cg_db *db);
 
-cst_utterance *cg_synth(cst_utterance *utt);
-
-/* ---- The two halves of cg_synth(), for changing the numbers in between.
+/* ---- From an utterance to numbers.
    A score knows the sounds of an utterance and their states (three each), then
    how many frames each state takes, then the numbers of every frame. */
 typedef struct cst_cg_state_struct {
@@ -187,8 +178,7 @@ typedef struct cst_cg_score_struct {
 /* From an utterance whose Segment relation is complete */
 cst_cg_score *new_cg_score(cst_utterance *utt);
 void delete_cg_score(cst_cg_score *score);
-/* Lengths by the voice, or given: frames for every state */
-void cg_score_own_frames(cst_cg_score *score);
+/* The lengths: frames for every state */
 void cg_score_set_frames(cst_cg_score *score, const int *frames);
 /* Fills in f0, mcep and str */
 void cg_score_predict(cst_cg_score *score);
@@ -200,27 +190,25 @@ void cst_mlpg(const float *pdf, int num_frames, const float *window, float *out)
 
 /* ---- Files (cst_cg_voice.c) */
 
-/* A .flitevox file or a compact voice. read() returns the bytes it got.
-   models: how many of the voice's models to load and average, 0 for all.
-   eight_bits: keep its numbers in 8 bits. Both make it smaller. */
-cst_voice *cst_cg_read_voice(long (*read)(void *from, void *to, long bytes), void *from,
-                             const cst_lang *lang_table, int models, int eight_bits);
-/* A compact voice where it lies. Pass its words, then either its rows, or what reads them */
-cst_voice *cst_cg_use_voice(const unsigned int *words, const unsigned char *rows,
-                            int (*fetch)(void *from, long at, void *to, long bytes),
-                            void (*fetch_close)(void *from), void *fetch_from,
-                            const cst_lang *lang_table);
-/* The first words of a compact voice: 0 if it isn't one, else how many it has */
-int cst_cg_voice_words(const unsigned int *words, int *row_bytes);
-#define CST_CG_HEADER_WORDS 6
-/* Writes the first model of a voice as a compact one. write() returns 0 for an error */
-int cst_cg_write_voice(const cst_voice *voice, int (*write)(void *to, const void *from, long bytes), void *to);
+/* The first words of a file, little endian there */
+#define CST_CG_HEADER_WORDS 5
+#define CST_CG_VERSION 2
+/* 0 if it isn't a voice, else its version. words: how many are read when it is opened,
+   from the start; bytes: of the whole file */
+int cst_cg_header(const unsigned int *header, unsigned int *words, unsigned int *bytes);
+/* words: in the order of this machine. They aren't needed afterwards, but `all` is. NULL if
+   something is wrong; source.close() is called then too */
+cst_voice *cst_cg_use_voice(const unsigned int *words, cst_cg_source source,
+                            void (*lang_init)(cst_voice *v), const cst_lexicon *lexicon);
+/* Turns the trees of a whole file around, for a big endian machine */
+void cst_cg_swap_trees(const cst_cg_db *db, unsigned char *all);
 
-/* One row of a model, as float */
-void cst_cg_row(cst_cg_db *db, int model, int row, float *v);
+/* A part of the file: where it lies in memory, or read into the buffer. NULL if that failed */
+const void *cst_cg_part(const cst_cg_db *db, unsigned int at, void *buffer, unsigned int bytes);
+/* The same for trees. If that failed, there are only leaves in the buffer */
+const cst_cg_node *cst_cg_trees(const cst_cg_db *db, unsigned int at, cst_cg_node *buffer, int nodes);
+/* The spelling rules are read when a word needs them, this frees them again */
+void cst_cg_forget_rules(cst_cg_db *db);
 
-cst_voice *cst_cg_load_voice(const char *path, const cst_lang *lang_table);
-extern const char * const cg_frame_feats[];
-extern const int cg_num_number_feats;
 
 #endif

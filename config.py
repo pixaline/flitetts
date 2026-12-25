@@ -14,4 +14,4 @@ def get_doc_path():
 
 
 def get_doc_classes():
-    return ["FliteTTS", "FliteVoice", "FliteLine", "FliteSound"]
+    return ["FliteVoice", "FliteLine", "FliteSound"]

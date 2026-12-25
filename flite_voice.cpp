@@ -7,32 +7,16 @@ extern "C" {
 #include "flite/cst_phoneset.h"
 #include "flite/cst_tokenstream.h"
 #include "flite/cst_utt_utils.h"
-#include "flite/flite.h"
-}
-
-Error FliteVoice::_use(cst_voice *p_voice) {
-	if (!p_voice) {
-		return ERR_CANT_OPEN;
-	}
-	voice = p_voice;
-	db = val_cg_db(feat_val(voice->features, "cg_db"));
-	cst_lexicon *own = (cst_lexicon *)memalloc(sizeof(cst_lexicon));
-	*own = *val_lexicon(feat_val(voice->features, "lexicon"));
-	own->lex_addenda = nullptr;
-	feat_set(voice->features, "lexicon", lexicon_val(own));
-	lexicon = own;
-	return OK;
 }
 
 Error FliteVoice::open(const String &p_path, int p_models, bool p_stream) {
 	ERR_FAIL_COND_V_MSG(voice, ERR_ALREADY_IN_USE, "This voice is open already, make a new FliteVoice.");
-	return _use(FliteCommon::open_voice(p_path, p_models, p_models == 1, p_stream));
-}
-
-Error FliteVoice::save(const String &p_path) const {
-	ERR_FAIL_COND_V(!voice, ERR_UNCONFIGURED);
-	MutexLock lock(mutex);
-	return FliteCommon::save_voice(voice, p_path) ? OK : ERR_FILE_CANT_WRITE;
+	voice = FliteCommon::open_voice(p_path, p_stream);
+	if (!voice) {
+		return ERR_CANT_OPEN;
+	}
+	db = val_cg_db(feat_val(voice->features, "cg_db"));
+	return OK;
 }
 
 String FliteVoice::get_voice_name() const {
@@ -86,7 +70,7 @@ bool FliteVoice::is_vowel(const String &p_sound) const {
 void FliteVoice::set_lexicon_entries(const PoolStringArray &p_entries) {
 	ERR_FAIL_COND(!voice);
 	MutexLock lock(FliteCommon::text_mutex);
-	cst_lexicon *lex = (cst_lexicon *)lexicon;
+	cst_lexicon *lex = db->lexicon; // its own, so that voices can have different words
 	cst_val *entries = nullptr;
 	PoolStringArray::Read r = p_entries.read();
 	for (int i = 0; i < p_entries.size(); i++) {
@@ -102,7 +86,7 @@ void FliteVoice::set_lexicon_entries(const PoolStringArray &p_entries) {
 bool FliteVoice::has_word(const String &p_word) const {
 	ERR_FAIL_COND_V(!voice, false);
 	MutexLock lock(FliteCommon::text_mutex);
-	return in_lex((cst_lexicon *)lexicon, FliteCommon::to_ascii(p_word.to_lower()).get_data(), nullptr, voice->features);
+	return in_lex(db->lexicon, FliteCommon::to_ascii(p_word.to_lower()).get_data(), nullptr, voice->features);
 }
 
 // ---------------------------------------------------------------- text -> sounds
@@ -171,6 +155,7 @@ Array FliteVoice::read(const String &p_text) const {
 		}
 	}
 	delete_utterance(u);
+	cst_cg_forget_rules(db);
 	return out;
 }
 
@@ -212,6 +197,7 @@ cst_utterance *FliteVoice::_make_utterance(const Array &p_words) const {
 	if (feat_present(u->features, "postlex_func")) {
 		(*val_uttfunc(feat_val(u->features, "postlex_func")))(u);
 	}
+	cst_cg_forget_rules(db);
 	return u;
 }
 
@@ -312,15 +298,12 @@ FliteVoice::~FliteVoice() {
 	if (voice) {
 		MutexLock lock(FliteCommon::text_mutex);
 		delete_voice(voice);
-		delete_val(((cst_lexicon *)lexicon)->lex_addenda);
-		memfree(lexicon);
 	}
 }
 
 void FliteVoice::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("open", "path", "models", "stream"), &FliteVoice::open, DEFVAL(1), DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("is_open"), &FliteVoice::is_open);
-	ClassDB::bind_method(D_METHOD("save", "path"), &FliteVoice::save);
 	ClassDB::bind_method(D_METHOD("get_voice_name"), &FliteVoice::get_voice_name);
 	ClassDB::bind_method(D_METHOD("get_copyright"), &FliteVoice::get_copyright);
 	ClassDB::bind_method(D_METHOD("get_pitch"), &FliteVoice::get_pitch);

@@ -5,173 +5,135 @@
 
 extern "C" {
 #include "flite/cst_cg.h"
-#include "flite/flite.h"
+#include "flite/cst_regex.h"
 void usenglish_init(cst_voice *v);
 cst_lexicon *cmulex_init(void);
-extern cst_lang flite_lang_list[20];
 }
 
 namespace FliteCommon {
 
 Mutex text_mutex;
 
-void setup() {
-	static bool ready = false;
+static const cst_lexicon *_setup() {
+	static const cst_lexicon *lexicon = nullptr;
 	MutexLock lock(text_mutex);
-	if (ready) {
-		return;
+	if (!lexicon) {
+		cst_regex_init();
+		lexicon = cmulex_init();
 	}
-	ready = true;
-	flite_init();
-	flite_add_lang("eng", usenglish_init, cmulex_init);
-	flite_add_lang("usenglish", usenglish_init, cmulex_init);
-	// Fill in the lexicon now, so that nobody does it later beside another thread.
-	cmulex_init();
+	return lexicon;
 }
 
-static long _read(void *p_from, void *p_to, long p_bytes) {
-	return (long)((FileAccess *)p_from)->get_buffer((uint8_t *)p_to, p_bytes);
-}
-
-// The data of a compact voice. All who speak with the same file share it, unless it is
-// streamed: then its numbers stay in the file.
-struct CompactVoice {
-	FileAccess *file;
-	uint64_t rows; // where they are in the file
-	unsigned int *words;
-	int num_words;
+// A voice's file, or all of it in memory. All who have the same voice in memory share it.
+struct VoiceFile {
+	FileAccess *file = nullptr;
+	Mutex mutex; // one thread may read words while another reads numbers
+	uint8_t *all = nullptr;
 	String path;
-	uint64_t modified;
-	int users;
+	uint64_t modified = 0;
+	int users = 1;
+
+	~VoiceFile() {
+		if (file) {
+			memdelete(file);
+		}
+		if (all) {
+			memfree(all);
+		}
+	}
 };
 
 static Mutex shared_mutex; // never lock text_mutex while holding this one
-static Vector<CompactVoice *> shared;
+static Vector<VoiceFile *> shared;
 
-static int _fetch(void *p_from, long p_at, void *p_to, long p_bytes) {
-	CompactVoice *v = (CompactVoice *)p_from;
-	v->file->seek(v->rows + p_at);
-	return (long)v->file->get_buffer((uint8_t *)p_to, p_bytes) == p_bytes;
+static int _fetch(void *p_from, unsigned int p_at, void *p_to, unsigned int p_bytes) {
+	VoiceFile *v = (VoiceFile *)p_from;
+	MutexLock lock(v->mutex);
+	v->file->seek(p_at);
+	return v->file->get_buffer((uint8_t *)p_to, p_bytes) == p_bytes;
 }
 
 static void _unuse(void *p_from) {
-	CompactVoice *v = (CompactVoice *)p_from;
+	VoiceFile *v = (VoiceFile *)p_from;
 	MutexLock lock(shared_mutex);
-	if (--v->users > 0) {
-		return;
+	if (--v->users == 0) {
+		shared.erase(v);
+		memdelete(v);
 	}
-	shared.erase(v);
-	if (v->file) {
-		memdelete(v->file);
-	}
-	memfree(v->words);
-	memdelete(v);
 }
 
-// Takes the file if it is streamed.
-static CompactVoice *_read_compact(FileAccess *p_file, bool p_stream) {
-	uint8_t raw[CST_CG_HEADER_WORDS * 4];
-	unsigned int header[CST_CG_HEADER_WORDS];
-	int row_bytes = 0;
-	int num_words = 0;
-	if (p_file->get_buffer(raw, sizeof(raw)) == sizeof(raw)) {
-		for (int i = 0; i < CST_CG_HEADER_WORDS; i++) {
-			header[i] = decode_uint32(&raw[i * 4]);
-		}
-		num_words = cst_cg_voice_words(header, &row_bytes);
-	}
-	if (num_words == 0 || p_file->get_len() < (uint64_t)num_words * 4 + row_bytes) {
-		return nullptr;
-	}
+// Calls _unuse() when the voice is deleted, also if this fails.
+static cst_voice *_use(VoiceFile *p_from, const Vector<unsigned int> &p_words, const cst_lexicon *p_lexicon) {
+	cst_cg_source source;
+	source.all = p_from->all;
+	source.fetch = _fetch;
+	source.close = _unuse;
+	source.from = p_from;
+	return cst_cg_use_voice(p_words.ptr(), source, usenglish_init, p_lexicon);
+}
 
-	const uint32_t bytes = (uint32_t)num_words * 4;
-	unsigned int *words = (unsigned int *)memalloc(bytes + (p_stream ? 0 : row_bytes));
-	if (!words) {
-		return nullptr;
+static cst_voice *_use_shared(FileAccess *p_file, uint32_t p_bytes, const String &p_path, const Vector<unsigned int> &p_words, const cst_lexicon *p_lexicon) {
+	const uint64_t modified = FileAccess::get_modified_time(p_path);
+	MutexLock lock(shared_mutex);
+	for (int i = 0; i < shared.size(); i++) {
+		if (shared[i]->path == p_path && shared[i]->modified == modified) {
+			shared[i]->users++;
+			return _use(shared[i], p_words, p_lexicon);
+		}
 	}
+	VoiceFile *v = memnew(VoiceFile);
+	v->path = p_path;
+	v->modified = modified;
+	v->all = (uint8_t *)memalloc(p_bytes);
 	p_file->seek(0);
-	p_file->get_buffer((uint8_t *)words, bytes + (p_stream ? 0 : row_bytes));
+	p_file->get_buffer(v->all, p_bytes);
+	cst_voice *voice = _use(v, p_words, p_lexicon);
+	if (voice) {
 #ifdef BIG_ENDIAN_ENABLED
-	for (int i = 0; i < num_words; i++) {
-		words[i] = BSWAP32(words[i]);
-	}
+		cst_cg_swap_trees(val_cg_db(feat_val(voice->features, "cg_db")), v->all);
 #endif
-	CompactVoice *v = memnew(CompactVoice);
-	v->file = p_stream ? p_file : nullptr;
-	v->rows = bytes;
-	v->words = words;
-	v->num_words = num_words;
-	v->modified = 0;
-	v->users = 1;
-	return v;
-}
-
-// Takes the file.
-static cst_voice *_open_compact(FileAccess *p_file, const String &p_path, bool p_stream) {
-	CompactVoice *v = nullptr;
-	if (p_stream) {
-		v = _read_compact(p_file, true);
-		if (!v) {
-			memdelete(p_file);
-		}
-	} else {
-		const uint64_t modified = FileAccess::get_modified_time(p_path);
-		MutexLock lock(shared_mutex);
-		for (int i = 0; i < shared.size(); i++) {
-			if (shared[i]->path == p_path && shared[i]->modified == modified) {
-				v = shared[i];
-				v->users++;
-				break;
-			}
-		}
-		if (!v) {
-			v = _read_compact(p_file, false);
-			if (v) {
-				v->path = p_path;
-				v->modified = modified;
-				shared.push_back(v);
-			}
-		}
-		memdelete(p_file);
+		shared.push_back(v);
 	}
-	if (!v) {
-		return nullptr;
-	}
-	// Calls _unuse() when the voice is deleted, also if this fails.
-	return cst_cg_use_voice(v->words, p_stream ? nullptr : (const unsigned char *)(v->words + v->num_words), _fetch, _unuse, v, flite_lang_list);
-}
-
-cst_voice *open_voice(const String &p_path, int p_models, bool p_eight_bits, bool p_stream) {
-	setup();
-	FileAccess *f = FileAccess::open(p_path, FileAccess::READ);
-	ERR_FAIL_COND_V_MSG(!f, nullptr, "Flite: cannot open the voice " + p_path + ".");
-
-	uint8_t start[4] = { 0, 0, 0, 0 };
-	f->get_buffer(start, 4);
-	f->seek(0);
-	cst_voice *voice;
-	if (start[0] == 'F' && start[1] == 'L' && start[2] == 'I' && start[3] == 'T') {
-		voice = _open_compact(f, p_path, p_stream);
-	} else {
-		voice = cst_cg_read_voice(_read, f, flite_lang_list, p_models, p_eight_bits);
-		memdelete(f);
-	}
-	ERR_FAIL_COND_V_MSG(!voice, nullptr, "Flite: not a voice that can be used: " + p_path + ".");
 	return voice;
 }
 
-static int _write(void *p_to, const void *p_from, long p_bytes) {
-	FileAccess *f = (FileAccess *)p_to;
-	f->store_buffer((const uint8_t *)p_from, p_bytes);
-	return f->get_error() == OK;
-}
+cst_voice *open_voice(const String &p_path, bool p_stream) {
+	const cst_lexicon *lexicon = _setup();
+	FileAccessRef f = FileAccess::open(p_path, FileAccess::READ);
+	ERR_FAIL_COND_V_MSG(!f, nullptr, "Flite: cannot open the voice " + p_path + ".");
 
-bool save_voice(const cst_voice *p_voice, const String &p_path) {
-	FileAccess *f = FileAccess::open(p_path, FileAccess::WRITE);
-	ERR_FAIL_COND_V_MSG(!f, false, "Flite: cannot write " + p_path + ".");
-	const bool ok = cst_cg_write_voice(p_voice, _write, f);
-	memdelete(f);
-	return ok;
+	unsigned int header[CST_CG_HEADER_WORDS];
+	for (int i = 0; i < CST_CG_HEADER_WORDS; i++) {
+		header[i] = f->get_32();
+	}
+	unsigned int num_words = 0;
+	unsigned int bytes = 0;
+	const int version = cst_cg_header(header, &num_words, &bytes);
+	ERR_FAIL_COND_V_MSG(version == 0, nullptr, "Flite: not a .voice8 file: " + p_path + ".");
+	ERR_FAIL_COND_V_MSG(version != CST_CG_VERSION, nullptr, vformat("Flite: %s is version %d of the voice format, this engine reads version %d. VoiceTest/compact_voice.py converts it.", p_path, version, CST_CG_VERSION));
+	ERR_FAIL_COND_V_MSG(f->get_len() < bytes, nullptr, "Flite: a part of the voice is missing: " + p_path + ".");
+
+	Vector<unsigned int> words; // only while opening
+	words.resize(num_words);
+	f->seek(0);
+	f->get_buffer((uint8_t *)words.ptrw(), num_words * 4);
+#ifdef BIG_ENDIAN_ENABLED
+	for (unsigned int i = 0; i < num_words; i++) {
+		words.write[i] = BSWAP32(words[i]);
+	}
+#endif
+
+	cst_voice *voice;
+	if (p_stream) {
+		VoiceFile *v = memnew(VoiceFile);
+		v->file = f.f;
+		f.f = nullptr;
+		voice = _use(v, words, lexicon);
+	} else {
+		voice = _use_shared(f.f, bytes, p_path, words, lexicon);
+	}
+	ERR_FAIL_COND_V_MSG(!voice, nullptr, "Flite: this voice is broken: " + p_path + ".");
+	return voice;
 }
 
 CharString to_ascii(const String &p_text) {
@@ -194,17 +156,6 @@ CharString to_ascii(const String &p_text) {
 		out[i] = to;
 	}
 	return out.ascii();
-}
-
-Ref<AudioStreamSample> make_sample(const PoolVector<uint8_t> &p_data, int p_mix_rate) {
-	Ref<AudioStreamSample> sample;
-	sample.instance();
-	sample->set_format(AudioStreamSample::FORMAT_16_BITS);
-	sample->set_loop_mode(AudioStreamSample::LOOP_DISABLED);
-	sample->set_stereo(false);
-	sample->set_mix_rate(p_mix_rate);
-	sample->set_data(p_data);
-	return sample;
 }
 
 } // namespace FliteCommon

@@ -57,12 +57,6 @@ void delete_voice(cst_voice *v)
 {
     if (v)
     {
-        if (feat_present(v->features,"voxdata"))
-        {
-            if (feat_present(v->features,"clunit_db"))
-                flite_munmap_clunit_voxdata(v);
-        }
-
 	delete_features(v->features);
 	delete_features(v->ffunctions);
 	cst_free(v);

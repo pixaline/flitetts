@@ -992,7 +992,14 @@ Ref<AudioStreamSample> FliteLine::make(const Array &p_filters) {
 			encode_uint16((uint16_t)(int16_t)(out[i] * gain), &w[i * 2]);
 		}
 	}
-	return FliteCommon::make_sample(data, db->sample_rate);
+	Ref<AudioStreamSample> sample;
+	sample.instance();
+	sample->set_format(AudioStreamSample::FORMAT_16_BITS);
+	sample->set_loop_mode(AudioStreamSample::LOOP_DISABLED);
+	sample->set_stereo(false);
+	sample->set_mix_rate(db->sample_rate);
+	sample->set_data(data);
+	return sample;
 }
 
 FliteLine::~FliteLine() {

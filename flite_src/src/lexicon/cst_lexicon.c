@@ -227,6 +227,32 @@ static int no_syl_boundaries(const cst_item *i, const cst_val *p)
     return FALSE;
 }
 
+/* Modified for Godot (2026): a lexicon with only the page that would have the word.
+   Entries of the same word are never in two pages. */
+static cst_lexicon find_page(const cst_lexicon *l, const char *wp)
+{
+    const lex_pages *p = l->pages;
+    cst_lexicon page = *l;
+    int low = 0, high, mid;
+
+    if (p == NULL)
+        return page;
+    high = p->num - 1;
+    while (low < high)
+    {
+        mid = (low + high + 1) / 2;
+        if (strcmp(p->first[mid],wp+1) <= 0)
+            low = mid;
+        else
+            high = mid - 1;
+    }
+    page.num_bytes = p->bytes[low];
+    page.data = (unsigned char *)(void *)p->get(p->from,p->at[low],page.num_bytes);
+    if (page.data == NULL)
+        page.num_bytes = 0;
+    return page;
+}
+
 int in_lex(const cst_lexicon *l, const char *word, const char *pos,
            const cst_features *feats)
 {
@@ -251,8 +277,11 @@ int in_lex(const cst_lexicon *l, const char *word, const char *pos,
 	}
     }
 
-    if (!r && (lex_lookup_bsearch(l,wp) >= 0))
-	r = TRUE;
+    if (!r)
+    {
+	const cst_lexicon page = find_page(l,wp);
+	r = lex_lookup_bsearch(&page,wp) >= 0;
+    }
 
     cst_free(wp);
     return r;
@@ -276,21 +305,22 @@ cst_val *lex_lookup(const cst_lexicon *l, const char *word, const char *pos,
 
     if (!found)
     {
-	index = lex_lookup_bsearch(l,wp);
+	const cst_lexicon page = find_page(l,wp);
+	index = lex_lookup_bsearch(&page,wp);
 
 	if (index >= 0)
 	{
 	    if (l->phone_hufftable)
 	    {
-		for (p=index-2; l->data[p]; p--)
-		    for (q=l->phone_hufftable[l->data[p]]; *q; q++)
+		for (p=index-2; page.data[p]; p--)
+		    for (q=l->phone_hufftable[page.data[p]]; *q; q++)
 			phones = cons_val(string_val(l->phone_table[(unsigned char)*q]),
 				  phones);
 	    }
 	    else  /* no compression -- should we still support this ? */
 	    {
-		for (p=index-2; l->data[p]; p--)
-		    phones = cons_val(string_val(l->phone_table[l->data[p]]),
+		for (p=index-2; page.data[p]; p--)
+		    phones = cons_val(string_val(l->phone_table[page.data[p]]),
 				      phones);
 	    }
 	    phones = val_reverse(phones);
@@ -301,7 +331,10 @@ cst_val *lex_lookup(const cst_lexicon *l, const char *word, const char *pos,
 	}
 	else if (l->lts_rule_set)
 	{
-	    phones = lts_apply(word,
+	    if (l->pages && l->lts_rule_set->models == NULL)
+		l->lts_rule_set->models = l->pages->get_rules(l->pages->from);
+	    if (l->lts_rule_set->models)
+		phones = lts_apply(word,
 			       "",  /* more features if we had them */
 			       l->lts_rule_set);
 	}
@@ -362,6 +395,8 @@ static int lex_uncompress_word(char *ucword,int max_size,
 		break;
 	}
 	ucword[j] = '\0';
+	if (j == 0) /* no entry, and lex_match_entry() looks behind the first letter */
+	    ucword[1] = '\0';
     }
 
     return j;
@@ -463,11 +498,21 @@ static int find_full_match(const cst_lexicon *l,
 
 {
     /* found word, now look for actual match including pos */
+    /* Modified for Godot (2026): always the same one of a word that is there twice, */
+    /* no matter where the search came from: the last with this pos, else the first */
     int w, match=i;
     /* needs to be longer than longest word in lexicon */
     char word_pos[WP_SIZE];
 
-    for (w=i; w > 0; )
+    for (w=i; w < l->num_bytes; w=lex_data_next_entry(l,w,l->num_bytes))
+    {
+	lex_uncompress_word(word_pos,WP_SIZE,w,l);
+	if (!cst_streq(word+1,word_pos+1))
+	    break;
+	match = w;
+    }
+
+    for (w=match; w > 0; w=lex_data_prev_entry(l,w,0))
     {
 	lex_uncompress_word(word_pos,WP_SIZE,w,l);
 	if (!cst_streq(word+1,word_pos+1))
@@ -475,19 +520,6 @@ static int find_full_match(const cst_lexicon *l,
 	else if (cst_streq(word,word_pos))
 	    return w;
 	match = w;  /* if we can't find an exact match we'll take this one */
-        /* go back to last entry */
-	w = lex_data_prev_entry(l,w,0);
-    }
-
-    for (w=i; w < l->num_bytes;)
-    {
-	lex_uncompress_word(word_pos,WP_SIZE,w,l);
-	if (!cst_streq(word+1,word_pos+1))
-	    break;
-	else if (cst_streq(word,word_pos))
-	    return w;
-        /* go to next entry */
-	w = lex_data_next_entry(l,w,l->num_bytes);
     }
 
     return match;

@@ -50,7 +50,8 @@
 /*************************************************************************/
 /*  Modified for Godot (2026): no items for every frame, the answers to the  */
 /*  trees' questions are kept for as long as they are the same, and the work */
-/*  is split so that the numbers can be changed before they are spoken.      */
+/*  is split so that the numbers can be changed before they are spoken. One  */
+/*  model only, whose trees and rows are fetched for one type after the other. */
 /*************************************************************************/
 
 #include "cst_cg.h"
@@ -73,19 +74,13 @@ typedef struct cg_answer_struct {
     unsigned int when;
 } cg_answer;
 
-/* cst_cg_feat.which, in the order of the names in cg_frame_feats */
+/* cst_cg_feat.which, the same numbers as in VoiceTest/compact_voice.py */
 enum {
     AT_STATE_INDEX, AT_STATE_RINDEX, AT_STATE_PLACE,
     AT_PHONE_INDEX, AT_PHONE_RINDEX, AT_PHONE_PLACE,
-    AT_PHRASE, AT_PHRASEP, AT_SENTENCE, NUM_NUMBERS,
-    AT_POS = NUM_NUMBERS, AT_NAME, AT_NEXT_NAME, AT_PREVIOUS_NAME
+    AT_PHRASE, AT_PHRASEP, AT_SENTENCE,
+    AT_POS, AT_NAME, AT_NEXT_NAME, AT_PREVIOUS_NAME
 };
-const char * const cg_frame_feats[] = {
-    "lisp_cg_state_index", "lisp_cg_state_rindex", "lisp_cg_state_place",
-    "lisp_cg_phone_index", "lisp_cg_phone_rindex", "lisp_cg_phone_place",
-    "lisp_cg_position_in_phrase", "lisp_cg_position_in_phrasep", "lisp_cg_position_in_sentence",
-    "lisp_cg_state_pos", "name", "n.name", "p.name", NULL };
-const int cg_num_number_feats = NUM_NUMBERS;
 
 typedef struct cst_cg_cache_struct {
     cg_answer *answers;
@@ -281,19 +276,6 @@ static float climb_float(cg_cache *c, const cst_cg_db *db, const cst_cg_node *tr
 /*    Sounds and their lengths                                        */
 /* ------------------------------------------------------------------ */
 
-static float state_duration(cst_cg_score *score, int type)
-{
-    const cst_cg_db *db = score->db;
-    float zdur = 0.0f;
-    int i;
-
-    for (i=0; i < db->num_dur_models; i++)
-        zdur += climb_float(score->cache,db,db->dur_trees[i]);
-    zdur /= i;
-
-    return (zdur*db->dur_stddev[type])+db->dur_mean[type];
-}
-
 cst_cg_score *new_cg_score(cst_utterance *utt)
 {
     cst_cg_score *score = cst_alloc(cst_cg_score,1);
@@ -302,6 +284,8 @@ cst_cg_score *new_cg_score(cst_utterance *utt)
     cst_item *seg, *s, *ss;
     cst_cg_segment *g;
     cst_cg_state *st;
+    cst_cg_node *buffer;
+    const cst_cg_node *tree;
     const char *segname;
     int n, p, sp, size, type;
 
@@ -339,7 +323,7 @@ cst_cg_score *new_cg_score(cst_utterance *utt)
             s = relation_append(hmmstate,NULL);
             item_add_daughter(ss,s);
             type = db->phones[p].types[sp-1];
-            item_set_string(s,"name",db->types[type]);
+            item_set_string(s,"name",db->types[type].name);
             item_set_int(s,"statepos",sp);
             st = &score->states[score->num_states++];
             st->item = s;
@@ -353,14 +337,17 @@ cst_cg_score *new_cg_score(cst_utterance *utt)
     score->cache = cst_alloc(cg_cache,1);
     score->cache->answers = cst_alloc(cg_answer,db->num_feats+1);
     score->cache->score = score;
+    buffer = db->source.all ? NULL : cst_alloc(cst_cg_node,db->dur_nodes);
+    tree = cst_cg_trees(db,db->dur_at,buffer,db->dur_nodes);
     for (n=0; n<score->num_states; n++)
     {
         st = &score->states[n];
         if (n == 0 || st->segment != st[-1].segment)
             cache_segment(score->cache,score->segments[st->segment].item);
         cache_state(score->cache,st->item);
-        st->duration = state_duration(score,st->type);
+        st->duration = climb_float(score->cache,db,tree)*db->types[st->type].dur_stddev + db->types[st->type].dur_mean;
     }
+    cst_free(buffer);
     return score;
 }
 
@@ -389,40 +376,6 @@ static void finish_frames(cst_cg_score *score)
 
     for (s = utt_rel_head(score->utt,"Segment"); s; s=item_next(s))
         item_set(s,"end",ffeature(s,"R:segstate.daughtern.end"));
-}
-
-void cg_score_own_frames(cst_cg_score *score)
-{
-    const float stretch = get_param_float(score->utt->features,"duration_stretch",1.0);
-    const float advance = score->db->frame_advance;
-    float start, end = 0.0, tok_stretch = 1.0, rdur;
-    cst_cg_state *st;
-    int i, n = 0;
-
-    for (i=0; i<score->num_states; i++)
-    {
-        st = &score->states[i];
-        start = end;
-        if (i == 0 || st->segment != st[-1].segment)
-        {
-            tok_stretch = ffeature_float(score->segments[st->segment].item,"R:SylStructure.parent.parent.R:Token.parent.local_duration_stretch");
-            if (tok_stretch == 0)
-                tok_stretch = 1.0;
-        }
-        rdur = tok_stretch*stretch*st->duration;
-        /* Guarantee duration to be alt least one frame */
-        if (rdur < advance)
-            end = start + advance;
-        else
-            end = start + rdur;
-        item_set_float(st->item,"end",end);
-        st->first = n;
-        while ((n * advance) <= end)
-            n++;
-        st->frames = n - st->first;
-    }
-    score->num_frames = n;
-    finish_frames(score);
 }
 
 void cg_score_set_frames(cst_cg_score *score, const int *frames)
@@ -544,30 +497,19 @@ static void interpolate_f0(cst_cg_score *score)
 /* Smooth F0 and mark unvoice frames as 0.0 */
 static void smooth_f0(cst_cg_score *score, const float *voicing)
 {
-    const cst_features *feats = score->utt->features;
     const cst_cg_db *db = score->db;
-    float base_mean, base_stddev, mean, stddev, x;
     const cst_cg_segment *g;
-    int i, f, end;
+    const cst_cg_state *last;
+    float x;
+    int i, f;
 
     interpolate_f0(score);
-
-    base_mean = get_param_float(feats,"int_f0_target_mean",db->f0_mean);
-    base_mean *= get_param_float(feats,"f0_shift",1.0);
-    base_stddev = get_param_float(feats,"int_f0_target_stddev",db->f0_stddev);
 
     for (i=0; i<score->num_segments; i++)
     {
         g = &score->segments[i];
-        mean = ffeature_float(g->item,"R:SylStructure.parent.parent.R:Token.parent.local_f0_mean");
-        if (mean == 0.0)
-            mean = base_mean;
-        /* ffeature_float returns 0 by default, shifted to allow 0 to be passed. */
-        stddev = ffeature_float(g->item,"R:SylStructure.parent.parent.R:Token.parent.local_f0_range");
-        stddev = stddev > 0.0 ? stddev - 1.0f : base_stddev;
-        f = score->states[g->first_state].first;
-        end = score->states[g->first_state+g->num_states-1].first + score->states[g->first_state+g->num_states-1].frames;
-        for (; f<end; f++)
+        last = &score->states[g->first_state+g->num_states-1];
+        for (f=score->states[g->first_state].first; f<last->first+last->frames; f++)
         {
             /* Even though the range is 0-10, I *do* mean 0.5 */
             if (g->pause || !(g->vowel || voicing[f] > 0.5f))
@@ -575,24 +517,93 @@ static void smooth_f0(cst_cg_score *score, const float *voicing)
                 score->f0[f] = 0.0;
                 continue;
             }
-            /* scale the F0 -- which normally wont change it at all */
-            x = (((score->f0[f]-db->f0_mean)/db->f0_stddev)*stddev)+mean;
+            /* This changes the last bit of some */
+            x = (((score->f0[f]-db->f0_mean)/db->f0_stddev)*db->f0_stddev)+db->f0_mean;
             score->f0[f] = x < 50 ? 50 : x > 700 ? 700 : x;
         }
     }
 }
 
+/* A frame, and the row that its tree chose */
+typedef struct cg_choice_struct {
+    int row, frame;
+} cg_choice;
+
+static int compare_choices(const void *a, const void *b)
+{
+    const cg_choice *x = (const cg_choice *)a, *y = (const cg_choice *)b;
+    return x->row != y->row ? x->row - y->row : x->frame - y->frame;
+}
+
+/* Rows that are close together in the file are read at once */
+#define ROWS_AT_ONCE 64
+#define ROWS_BETWEEN 24
+
+/* Writes what the rows say about their frames. pdf: means and variances of the coefficients,
+   then of their slopes */
+static void use_rows(const cst_cg_db *db, const cst_cg_type *type, cg_choice *choices, int num,
+                     unsigned char *buffer, float *pdf, float *str, float *voicing)
+{
+    const float magic_covariance = 0.0962f; /* for a variance of 0, see mlpg.cc in festival */
+    const unsigned int at = type->at + (type->f0_nodes + type->param_nodes)*sizeof(cst_cg_node);
+    const unsigned char *b = NULL;
+    const float *mean;
+    float v[CST_CG_ROW], *p, x;
+    int i, j, k, first = 0, last = -1;
+
+    qsort(choices,num,sizeof(cg_choice),compare_choices);
+    for (i=0; i<num; i++)
+    {
+        const int row = choices[i].row, frame = choices[i].frame;
+
+        p = pdf + frame*CST_CG_MCEP*4;
+        if (i && row == choices[i-1].row)
+        {
+            const int same = choices[i-1].frame;
+            memcpy(p,pdf + same*CST_CG_MCEP*4,sizeof(float)*CST_CG_MCEP*4);
+            memcpy(str + frame*CST_CG_STR,str + same*CST_CG_STR,sizeof(float)*CST_CG_STR);
+            voicing[frame] = voicing[same];
+            continue;
+        }
+        if (row > last)
+        {
+            first = last = row;
+            for (j=i+1; j<num && choices[j].row <= last + ROWS_BETWEEN && choices[j].row < first + ROWS_AT_ONCE; j++)
+                last = choices[j].row;
+            b = (const unsigned char *)cst_cg_part(db,at + first*CST_CG_ROW,buffer,(last-first+1)*CST_CG_ROW);
+            if (b == NULL)
+                b = (const unsigned char *)memset(buffer,0,ROWS_AT_ONCE*CST_CG_ROW);
+        }
+        for (j=0; j<CST_CG_ROW; j++)
+            v[j] = db->min[j] + b[(row-first)*CST_CG_ROW + j]*db->range[j];
+        for (j=0; j<CST_CG_MCEP; j++)
+            for (k=0; k<2; k++, p+=2)
+            {
+                mean = v + (k*CST_CG_MCEP + j)*2;
+                p[0] = mean[0];
+                x = mean[1]*mean[1];
+                p[1] = 1.0f / (x > 0 ? x : magic_covariance);
+            }
+        for (j=0; j<CST_CG_STR; j++)
+            str[frame*CST_CG_STR + j] = v[CST_CG_ROW_STR + j];
+        voicing[frame] = v[CST_CG_ROW_VOICING];
+    }
+}
+
 void cg_score_predict(cst_cg_score *score)
 {
-    cst_cg_db *db = score->db;
-    const int frames = score->num_frames, models = db->num_param_models;
+    const cst_cg_db *db = score->db;
+    const int frames = score->num_frames, streamed = db->source.all == NULL;
     cg_cache *c = score->cache;
-    const float magic_covariance = 0.0962f; /* for a variance of 0, see mlpg.cc in festival */
-    float *pdf, *voicing, *unpacked, *all, *p, *u, gain = 1.0, f0, v;
-    int *last;
-    const cst_cg_segment *g = NULL;
+    float *pdf, *voicing, f0;
+    cst_cg_node *nodes;
+    unsigned char *buffer;
+    cg_choice *choices;
+    const cst_cg_node *trees;
+    const cst_cg_segment *g;
+    const cst_cg_type *type;
     const cst_cg_state *st;
-    int s, i, j, f, pm, leaf, changed;
+    int s, i, t, num, row;
 
     cst_free(score->f0);
     cst_free(score->mcep);
@@ -602,135 +613,51 @@ void cg_score_predict(cst_cg_score *score)
     score->str = cst_alloc(float,frames*CST_CG_STR+1);
     pdf = cst_alloc(float,frames*CST_CG_MCEP*4+1);
     voicing = cst_alloc(float,frames+1);
-    unpacked = cst_alloc(float,CST_CG_ROW*models);
-    all = cst_alloc(float,CST_CG_ROW);
-    last = cst_alloc(int,models);
-    for (pm=0; pm<models; pm++)
-        last[pm] = -1;
+    choices = cst_alloc(cg_choice,frames+1);
+    nodes = streamed ? cst_alloc(cst_cg_node,db->max_nodes) : NULL;
+    buffer = streamed ? cst_alloc(unsigned char,ROWS_AT_ONCE*CST_CG_ROW) : NULL;
 
-    for (s=0; s<score->num_states; s++)
+    /* One type after the other, so that its part of the file is read only once */
+    for (t=0; t<db->num_types; t++)
     {
-        st = &score->states[s];
-        if (s == 0 || st->segment != st[-1].segment)
+        type = &db->types[t];
+        trees = NULL;
+        num = 0;
+        for (s=0; s<score->num_states; s++)
         {
+            st = &score->states[s];
+            if (st->type != t)
+                continue;
+            if (trees == NULL)
+                trees = cst_cg_trees(db,type->at,nodes,type->f0_nodes + type->param_nodes);
             g = &score->segments[st->segment];
             cache_segment(c,g->item);
-            gain = ffeature_float(g->item,"R:SylStructure.parent.parent.R:Token.parent.local_gain");
-            if (gain == 0.0) gain = 1.0;
             c->phone_start = first_frame(&score->states[g->first_state]);
             c->phone_end = last_frame(&score->states[g->first_state+g->num_states-1]);
+            cache_state(c,st->item);
+            c->state_index = s;
+            c->state_start = first_frame(st);
+            c->state_end = last_frame(st);
+            for (i=st->first; i<st->first+st->frames; i++)
+            {
+                c->frame = i;
+                cache_next(c,CST_CG_FEAT_FRAME);
+                f0 = climb_float(c,db,trees);
+                score->f0[i] = f0 < 50.0 ? 0.0 : f0;
+                row = (int)climb(c,db,trees + type->f0_nodes);
+                choices[num].row = row < 0 || row >= type->rows ? 0 : row;
+                choices[num++].frame = i;
+            }
         }
-        cache_state(c,st->item);
-        c->state_index = s;
-        c->state_start = first_frame(st);
-        c->state_end = last_frame(st);
-
-        for (i=st->first; i<st->first+st->frames; i++)
-        {
-            c->frame = i;
-            cache_next(c,CST_CG_FEAT_FRAME);
-
-            /* Predict F0 */
-            for (f0=pm=0; pm<db->num_f0_models; pm++)
-                f0 += climb_float(c,db,db->f0_trees[pm][st->type]);
-            f0 /= db->num_f0_models;
-            score->f0[i] = f0 < 50.0 ? 0.0 : f0;
-
-            /* Predict spectral coeffs: the average of all models */
-            for (changed=pm=0; pm<models; pm++)
-            {
-                leaf = (int)climb(c,db,db->param_trees[pm][st->type]);
-                if (leaf != last[pm])
-                {
-                    cst_cg_row(db,pm,leaf,unpacked + pm*CST_CG_ROW);
-                    last[pm] = leaf;
-                    changed = 1;
-                }
-            }
-            if (changed)
-            {
-                const float part = 1.0f / models;
-                for (j=0; j<CST_CG_ROW; j++)
-                    all[j] = unpacked[j]*part;
-                for (pm=1; pm<models; pm++)
-                    for (j=0, u=unpacked + pm*CST_CG_ROW; j<CST_CG_ROW; j++)
-                        all[j] += u[j]*part;
-            }
-            for (v=pm=0; pm<models; pm++) /* average voicing for cluster */
-            {
-                v /= (float)(pm+1);
-                v += unpacked[pm*CST_CG_ROW + CST_CG_ROW_VOICING] / (float)(pm+1);
-            }
-            voicing[i] = v;
-
-            /* means and variances of the coefficients, then of their slopes */
-            p = pdf + i*CST_CG_MCEP*4;
-            if (changed || i == 0)
-            {
-                for (j=0, u=all; j<CST_CG_MCEP; j++, u+=2, p+=4)
-                {
-                    const float *d = u + CST_CG_MCEP*2;
-                    p[0] = u[0];
-                    f0 = u[1]*u[1];
-                    p[1] = 1.0f / (f0 > 0 ? f0 : magic_covariance);
-                    p[2] = d[0];
-                    f0 = d[1]*d[1];
-                    p[3] = 1.0f / (f0 > 0 ? f0 : magic_covariance);
-                }
-                p = pdf + i*CST_CG_MCEP*4;
-            }
-            else
-                memcpy(p,p - CST_CG_MCEP*4,sizeof(float)*CST_CG_MCEP*4);
-            p[0] = all[0]*gain; /* Apply local gain to c0 */
-
-            for (j=0; j<CST_CG_STR; j++)
-                score->str[i*CST_CG_STR+j] = all[CST_CG_ROW_STR+j];
-        }
+        use_rows(db,type,choices,num,buffer,pdf,score->str,voicing);
     }
+    cst_free(nodes);
+    cst_free(buffer);
+    cst_free(choices);
 
     smooth_f0(score,voicing);
     cst_mlpg(pdf,frames,db->window,score->mcep);
 
     cst_free(pdf);
     cst_free(voicing);
-    cst_free(unpacked);
-    cst_free(all);
-    cst_free(last);
-}
-
-/* */
-cst_utterance *cg_synth(cst_utterance *utt)
-{
-    cst_cg_score *score = new_cg_score(utt);
-    cst_vocoder *v;
-    cst_wave *w = new_wave();
-    float out[CST_VOCODER_MAX_FRAME];
-    const int frame = (int)(0.5f + score->db->frame_advance * score->db->sample_rate);
-    int i, j, n, pos = 0;
-
-    cg_score_own_frames(score);
-    w->sample_rate = score->db->sample_rate;
-    if (feat_present(utt->features,"only_length"))
-    {   /* a wave without samples */
-        w->num_samples = score->num_frames > 1 ? (score->num_frames-1) * frame : 0;
-        utt_set_wave(utt,w);
-        delete_cg_score(score);
-        return utt;
-    }
-    cg_score_predict(score);
-
-    v = new_vocoder(score->db,score->db->mlsa_alpha,1);
-    cst_wave_resize(w,score->num_frames * frame,1);
-    for (i=0; i<score->num_frames; i++)
-    {
-        n = vocoder_frame(v,score->f0[i],score->mcep + i*CST_CG_MCEP,score->str + i*CST_CG_STR,out);
-        for (j=0; j<n; j++)
-            w->samples[pos++] = out[j] >= 32767.0f ? 32767 : out[j] <= -32768.0f ? -32768 : (short)out[j];
-    }
-    w->num_samples = pos;
-    utt_set_wave(utt,w);
-
-    delete_vocoder(v);
-    delete_cg_score(score);
-    return utt;
 }

@@ -25,14 +25,11 @@ class FliteVoice : public Reference {
 
 	cst_voice_struct *voice = nullptr;
 	cst_cg_db_struct *db = nullptr;
-	void *lexicon = nullptr; // its own, so that voices can have different words
 	bool quiet_pauses = true;
 
-	// Held while numbers are looked up, as a voice may read them from its file.
-	mutable Mutex mutex;
+	mutable Mutex mutex; // held while numbers are looked up
 	Map<String, PoolRealArray> timbres;
 
-	Error _use(cst_voice_struct *p_voice);
 	static String bare(const String &p_sound); // without its stress
 	bool _is_sound(const String &p_sound) const;
 	cst_utterance_struct *_make_utterance(const Array &p_words) const;
@@ -43,7 +40,6 @@ protected:
 public:
 	Error open(const String &p_path, int p_models = 1, bool p_stream = false);
 	bool is_open() const { return voice != nullptr; }
-	Error save(const String &p_path) const;
 
 	String get_voice_name() const;
 	String get_copyright() const;

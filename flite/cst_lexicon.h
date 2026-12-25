@@ -43,6 +43,18 @@
 #include "cst_item.h"
 #include "cst_lts.h"
 
+/* Modified for Godot (2026): the entries can lie in pages, of which one is looked at. */
+typedef struct lex_pages_struct {
+    int num;
+    const char * const *first;  /* the first word of each */
+    const unsigned int *at;     /* where each is */
+    const unsigned int *bytes;
+    /* The page's bytes, valid until the next call. NULL if it can't be read */
+    const unsigned char *(*get)(void *from, unsigned int at, unsigned int bytes);
+    const cst_lts_model *(*get_rules)(void *from);
+    void *from;
+} lex_pages;
+
 typedef struct lexicon_struct {
     const char *name;
     int num_entries;
@@ -68,6 +80,8 @@ typedef struct lexicon_struct {
     cst_utterance *(*postlex)(cst_utterance *u);
 
     cst_val *lex_addenda;  /* For pronunciations added at run time */
+
+    const lex_pages *pages;  /* instead of data */
 
 } cst_lexicon;
 

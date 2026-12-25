@@ -5,10 +5,6 @@
 #include "cst_string.h"
 #include "cst_lexicon.h"
 
-const int cmu_lex_num_bytes = 
-#include "cmu_lex_num_bytes"
-;
-
 const int cmu_lex_num_entries = 36963;
 
 const char * const cmu_lex_phone_table[57] = 
