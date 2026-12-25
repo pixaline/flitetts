@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="FliteVoice" inherits="Reference" version="3.6" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A voice that can be shaped.
+	</brief_description>
+	<description>
+		Turns text into sounds, and sounds into a [FliteLine] whose every sound can be changed before it is made into audio.
+		[codeblock]
+		var voice = FliteVoice.new()
+		voice.open("res://voices/slt.voice8")
+		var line = voice.plan(voice.read("Hello there!"))
+		line.add("pitch", 3)
+		$Player.stream = line.make()
+		[/codeblock]
+		[method read] and [method plan] wait for each other when used from several threads. Most of the work is in [method FliteLine.make], which doesn't.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="create_line">
+			<return type="FliteLine" />
+			<description>
+				A line without sounds, for [method FliteLine.set_numbers].
+			</description>
+		</method>
+		<method name="get_copyright" qualifiers="const">
+			<return type="String" />
+			<description>
+				The notice of the voice's authors, to be shown with a game that has it.
+			</description>
+		</method>
+		<method name="get_mix_rate" qualifiers="const">
+			<return type="int" />
+			<description>
+				Samples per second.
+			</description>
+		</method>
+		<method name="get_pitch" qualifiers="const">
+			<return type="float" />
+			<description>
+				Average pitch of the voice in Hz.
+			</description>
+		</method>
+		<method name="get_sounds" qualifiers="const">
+			<return type="PoolStringArray" />
+			<description>
+				All sounds this voice has.
+			</description>
+		</method>
+		<method name="get_timbre">
+			<return type="PoolRealArray" />
+			<argument index="0" name="sound" type="String" />
+			<description>
+				The numbers in the middle of a sound, see [method FliteLine.get_numbers].
+			</description>
+		</method>
+		<method name="get_voice_name" qualifiers="const">
+			<return type="String" />
+			<description>
+				Name of the voice.
+			</description>
+		</method>
+		<method name="has_word" qualifiers="const">
+			<return type="bool" />
+			<argument index="0" name="word" type="String" />
+			<description>
+				Whether a word is in the dictionary or among the own words. Others are said by rules. The dictionary only has the words that the rules get wrong, so many common words are not in it.
+			</description>
+		</method>
+		<method name="is_open" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether a voice was opened.
+			</description>
+		</method>
+		<method name="is_vowel" qualifiers="const">
+			<return type="bool" />
+			<argument index="0" name="sound" type="String" />
+			<description>
+				Whether a sound is a vowel.
+			</description>
+		</method>
+		<method name="open">
+			<return type="int" />
+			<argument index="0" name="path" type="String" />
+			<argument index="1" name="models" type="int" default="1" />
+			<argument index="2" name="stream" type="bool" default="false" />
+			<description>
+				Opens a [code].flitevox[/code] or compact [code].voice8[/code] file. With 1 model, a [code].flitevox[/code] file is kept in 8 bits. A compact voice is in memory once, however many voices are opened from the same file, until the last of them is freed. With [code]stream[/code], most of it stays in its file and is read while speaking. An object can open one voice. The files need to be in the export filter, such as [code]*.voice8[/code]. Returns an [enum Error].
+			</description>
+		</method>
+		<method name="plan">
+			<return type="FliteLine" />
+			<argument index="0" name="words" type="Array" />
+			<description>
+				A line from words as [method read] returns them.
+			</description>
+		</method>
+		<method name="read" qualifiers="const">
+			<return type="Array" />
+			<argument index="0" name="text" type="String" />
+			<description>
+				The words of a text: a [Dictionary] for each with [code]word[/code], [code]punctuation[/code] after it, [code]token[/code] (which part of the text it came from, as "25" is two words) and [code]sounds[/code], an [Array] of names. Vowels end with 1 if they are stressed, else with 0.
+			</description>
+		</method>
+		<method name="save" qualifiers="const">
+			<return type="int" />
+			<argument index="0" name="path" type="String" />
+			<description>
+				Writes the first model of this voice as a compact [code].voice8[/code] file.
+			</description>
+		</method>
+		<method name="set_lexicon_entries">
+			<return type="void" />
+			<argument index="0" name="entries" type="PoolStringArray" />
+			<description>
+				Words that this voice says in a certain way, such as [code]"godot : g ow0 d ow1"[/code]. Replaces the ones before.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="quiet_pauses" type="bool" setter="set_quiet_pauses" getter="has_quiet_pauses" default="true">
+			Leaves out the noise of the room that the voice was recorded in, in pauses.
+		</member>
+	</members>
+	<constants>
+	</constants>
+</class>

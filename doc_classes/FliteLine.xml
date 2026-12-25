@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="FliteLine" inherits="Reference" version="3.6" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Something to say, as sounds with knobs.
+	</brief_description>
+	<description>
+		Comes from [method FliteVoice.plan]. Different lines can be made at the same time on several threads. Don't change a line while it is made.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add">
+			<return type="void" />
+			<argument index="0" name="knob" type="String" />
+			<argument index="1" name="amount" type="float" />
+			<argument index="2" name="from" type="int" default="0" />
+			<argument index="3" name="to" type="int" default="-1" />
+			<description>
+				Adds to a knob of all sounds, or of those with the given indices.
+			</description>
+		</method>
+		<method name="bend">
+			<return type="void" />
+			<argument index="0" name="knob" type="String" />
+			<argument index="1" name="from" type="int" />
+			<argument index="2" name="to" type="int" />
+			<argument index="3" name="values" type="PoolRealArray" />
+			<description>
+				Moves a knob from the start of one sound to the end of another, through evenly spaced values that are added to it.
+			</description>
+		</method>
+		<method name="clear_bends">
+			<return type="void" />
+			<description>
+				Removes all bends.
+			</description>
+		</method>
+		<method name="get_frame_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Length in frames of 5 ms.
+			</description>
+		</method>
+		<method name="get_length" qualifiers="const">
+			<return type="float" />
+			<description>
+				Length in seconds. Known before the line is made.
+			</description>
+		</method>
+		<method name="get_numbers">
+			<return type="PoolRealArray" />
+			<description>
+				The voice before any knob but the lengths and mixes: 31 numbers for each frame. The pitch in Hz or 0, loudness, 24 of the timbre, and 5 for how much voice instead of noise is in each band, from low to high.
+			</description>
+		</method>
+		<method name="get_seed" qualifiers="const">
+			<return type="int" />
+			<description>
+				See [method set_seed].
+			</description>
+		</method>
+		<method name="get_words" qualifiers="const">
+			<return type="Array" />
+			<description>
+				The words it was planned from.
+			</description>
+		</method>
+		<method name="make">
+			<return type="AudioStreamSample" />
+			<argument index="0" name="filters" type="Array" default="[  ]" />
+			<description>
+				Makes the audio. Filters are arrays with a name and numbers, all of which can be left out: [code]["low", hz, q][/code], [code]["high", hz, q][/code], [code]["band", hz, q][/code], [code]["drive", amount][/code], [code]["echo", ms, amount, hz, tail seconds][/code], [code]["room", seconds, amount, hz][/code].
+			</description>
+		</method>
+		<method name="multiply">
+			<return type="void" />
+			<argument index="0" name="knob" type="String" />
+			<argument index="1" name="amount" type="float" />
+			<argument index="2" name="from" type="int" default="0" />
+			<argument index="3" name="to" type="int" default="-1" />
+			<description>
+				Multiplies a knob of all sounds, or of those with the given indices.
+			</description>
+		</method>
+		<method name="set_numbers">
+			<return type="void" />
+			<argument index="0" name="numbers" type="PoolRealArray" />
+			<description>
+				Replaces what [method get_numbers] returns. The knobs work on top of them.
+			</description>
+		</method>
+		<method name="set_seed">
+			<return type="void" />
+			<argument index="0" name="seed" type="int" />
+			<description>
+				Another seed gives other noise and unevenness.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="sounds" type="Array" setter="set_sounds" getter="get_sounds">
+			The [FliteSound]s, pauses included. Their knobs can be changed, the array itself can't.
+		</member>
+	</members>
+	<constants>
+	</constants>
+</class>

@@ -7,11 +7,6 @@ static const char * const ssml_singlecharsymbols_inattr = "=>;/\"";
 
 extern "C" {
 #include "cst_cg.h"
-#include "cst_cg_map.h"
-
-	cst_lexicon *cg_init_lang_lex(cst_voice *vox,
-			const cst_lang *lang_table,
-			const char *language);
 }
 
 static const char *ts_get_quoted_remainder(cst_tokenstream *ts)
@@ -297,6 +292,8 @@ cst_wave* real_flite_ssml_text_to_wave(const char* text, cst_voice* voice, float
 
 			if (utt)
 			{
+				if (durdest != NULL)
+					utt_set_feat_int(utt,"only_length",1); /* stops before the numbers and the audio */
 				utt = flite_do_synth(utt,current_voice,utt_synth_tokens);
 				if (feat_present(utt->features,"Interrupted"))
 				{
@@ -372,102 +369,21 @@ cst_wave* real_flite_ssml_text_to_wave(const char* text, cst_voice* voice, float
 		}
 	}
 
-	delete_utterance(utt);
+	if (utt)
+		delete_utterance(utt);
 	delete_features(ssml_feats);
 	delete_features(ssml_word_feats);
+	ts_close(ts);
 	return wave;
 }
 
 float flite_ssml_text_length(const char *text, cst_voice *voice) {
 	float dest = 0.0;
-	real_flite_ssml_text_to_wave(text, voice, &dest);
+	cst_wave *wave = real_flite_ssml_text_to_wave(text, voice, &dest);
+	if (wave)
+		delete_wave(wave);
 	return dest;
 }
 cst_wave *flite_ssml_text_to_wave(const char *text, cst_voice *voice) {
 	return real_flite_ssml_text_to_wave(text, voice, NULL);
-}
-
-// Mirrors cst_cg_load_voice but accepts an already-open FILE* instead of a path.
-// The caller owns the FILE* and must fclose it after this returns.
-cst_voice *flite_cg_load_voice_from_file(FILE *fd)
-{
-	cst_voice *vox;
-	cst_lexicon *lex = NULL;
-	int end_of_features;
-	const char *language;
-	const char *xname;
-	cst_val *secondary_langs;
-	const cst_val *sc;
-	cst_cg_db *cg_db;
-	char *fname;
-	char *fval;
-	int byteswapped = 0;
-	int r;
-
-	r = cst_cg_read_header(fd);
-	if (r == CST_CG_BYTESWAPPED_VOICE)
-		byteswapped = 1;
-	else if (r != 0)
-	{
-		cst_errmsg("flite_cg_load_voice_from_file: unexpected header\n");
-		return NULL;
-	}
-
-	vox = new_voice();
-
-	fname = NULL;
-	end_of_features = 0;
-	while (end_of_features == 0)
-	{
-		cst_read_voice_feature(fd, &fname, &fval, byteswapped);
-		if (cst_streq(fname, "end_of_features"))
-			end_of_features = 1;
-		else
-		{
-			xname = feat_own_string(vox->features, fname);
-			flite_feat_set_string(vox->features, xname, fval);
-		}
-		cst_free(fname);
-		cst_free(fval);
-	}
-
-	cg_db = cst_cg_load_db(vox, fd, byteswapped);
-	if (cg_db == NULL)
-	{
-		delete_voice(vox);
-		return NULL;
-	}
-
-	language = flite_get_param_string(vox->features, "language", "");
-
-	secondary_langs =
-		val_readlist_string(flite_get_param_string(vox->features,
-					"secondary_languages", ""));
-	for (sc = secondary_langs; sc; sc = val_cdr(sc))
-		cg_init_lang_lex(vox, flite_lang_list, val_string(val_car(sc)));
-	delete_val(secondary_langs);
-
-	lex = cg_init_lang_lex(vox, flite_lang_list, language);
-	if (lex == NULL)
-	{
-		cst_cg_free_db(fd, cg_db);
-		delete_voice(vox);
-		cst_errmsg("flite_cg_load_voice_from_file: lang/lex %s not supported\n", language);
-		return NULL;
-	}
-
-	vox->name = cg_db->name;
-	flite_feat_set_string(vox->features, "name", cg_db->name);
-
-	flite_feat_set(vox->features, "lexicon", lexicon_val(lex));
-	flite_feat_set(vox->features, "postlex_func", uttfunc_val(lex->postlex));
-
-	flite_feat_set_string(vox->features, "no_segment_duration_model", "1");
-	flite_feat_set_string(vox->features, "no_f0_target_model", "1");
-
-	flite_feat_set(vox->features, "wave_synth_func", uttfunc_val(&cg_synth));
-	flite_feat_set(vox->features, "cg_db", cg_db_val(cg_db));
-	flite_feat_set_int(vox->features, "sample_rate", cg_db->sample_rate);
-
-	return vox;
 }

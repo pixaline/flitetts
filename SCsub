@@ -1,29 +1,29 @@
 #!/usr/bin/env python
 
-Import('env')
+Import("env")
 Import("env_modules")
 
 env_tts = env.Clone()
 
-env_tts.Prepend (CPPPATH = [ './flite' ])
-env_tts.Prepend (CPPDEFINES = [ '-DCST_NO_SOCKETS' ])
+env_tts.Prepend(CPPPATH=["./flite"])
+# No sound devices and no sockets, the engine has its own.
+env_tts.Prepend(CPPDEFINES=["CST_NO_SOCKETS", "CST_AUDIO_NONE"])
 
 if "BIG_ENDIAN_ENABLED" in env["CPPDEFINES"]:
-	env_tts.Append(CPPDEFINES=["WORDS_BIGENDIAN"])
+    env_tts.Append(CPPDEFINES=["WORDS_BIGENDIAN"])
 
-env_tts.add_source_files(env.modules_sources, "./flite_src/**/**/*.c")
-
-if env["platform"] in ["windows"]:
-	env_tts.add_source_files(env.modules_sources, "./flite_src/audio/windows/*.c")
-	env_tts.add_source_files(env.modules_sources, "./flite_src/utils/windows/*.c")
-
-if env["platform"] in ["x11"]:
-	env_tts.add_source_files(env.modules_sources, "./flite_src/audio/linux/*.c")
-	env_tts.add_source_files(env.modules_sources, "./flite_src/utils/linux/*.c")
-
+# Only what is used: the voices come from files, and all of them speak English.
+# The folders of Flite's compiled-in voices and other languages stay out.
+for folder in ["hrg", "lexicon", "regex", "speech", "stats", "synth", "utils", "wavesynth"]:
+    env_tts.add_source_files(env.modules_sources, "./flite_src/src/" + folder + "/*.c")
+# Nearly all of the time goes here, so it is built for speed also where the rest is for size.
+env_cg = env_tts.Clone()
+if not env.msvc:
+    env_cg.Append(CCFLAGS=["-O2"])
+env_cg.add_source_files(env.modules_sources, "./flite_src/src/cg/*.c")
+for name in ["audio", "au_none", "au_streaming"]:
+    env_tts.add_source_files(env.modules_sources, "./flite_src/src/audio/" + name + ".c")
+for folder in ["usenglish", "cmulex"]:
+    env_tts.add_source_files(env.modules_sources, "./flite_src/lang/" + folder + "/*.c")
 
 env_tts.add_source_files(env.modules_sources, "*.cpp")
-
-if not env.msvc:
-	if env["platform"] in ["windows"]:
-		env.Append(LIBS=['winmm'])

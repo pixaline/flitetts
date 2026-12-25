@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="FliteTTS" inherits="Node" version="3.6" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Plain speech with Flite.
+	</brief_description>
+	<description>
+		Speaks English text, with Flite's markup (SSML). For voices that can be shaped, see [FliteVoice]. All its methods can be used from a [Thread], but wait for each other.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="generate_tts">
+			<return type="AudioStreamSample" />
+			<argument index="0" name="voice" type="String" />
+			<argument index="1" name="text" type="String" />
+			<description>
+				Speaks a text.
+			</description>
+		</method>
+		<method name="get_tts_length">
+			<return type="float" />
+			<argument index="0" name="voice" type="String" />
+			<argument index="1" name="text" type="String" />
+			<description>
+				How many seconds a text takes. Much quicker than speaking it.
+			</description>
+		</method>
+		<method name="load_voice">
+			<return type="bool" />
+			<argument index="0" name="id" type="String" />
+			<argument index="1" name="path" type="String" />
+			<argument index="2" name="models" type="int" default="0" />
+			<description>
+				Loads a [code].flitevox[/code] or compact [code].voice8[/code] file. [code]models[/code] is how many of the models of a [code].flitevox[/code] file are used: 1 needs a third of the memory, 0 uses all.
+			</description>
+		</method>
+		<method name="set_lexicon_entries">
+			<return type="int" />
+			<argument index="0" name="voice" type="String" />
+			<argument index="1" name="entries" type="PoolStringArray" />
+			<description>
+				Words that are said in a certain way, such as [code]"godot : g ow0 d ow1"[/code]. Replaces the ones before. All voices of [FliteTTS] share them.
+			</description>
+		</method>
+	</methods>
+	<constants>
+	</constants>
+</class>

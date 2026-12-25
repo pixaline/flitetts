@@ -55,588 +55,361 @@
 /*                                                                   */
 /*-------------------------------------------------------------------*/
 
+/*  Modified for Godot (2026): rewritten in float around the same method.   */
+/*  - the filter's four stages are independent of each other within a sample, */
+/*    so they run side by side, and the delay lines don't move               */
+/*  - loudness correction with a table instead of transforming every time     */
+/*  - noise and pulses are filtered a frame at a time                        */
+/*  - its own random numbers, so it is the same on every run and thread      */
+/*-------------------------------------------------------------------*/
+
 #include "cst_alloc.h"
-#include "cst_string.h"
 #include "cst_math.h"
-#include "cst_track.h"
-#include "cst_wave.h"
-#include "cst_audio.h"
+#include "cst_string.h"
+#include "cst_vocoder.h"
 
-#ifdef ANDROID
-#define SPEED_HACK
+#define STAGES 4 /* order of the Pade approximation */
+#define IR 64    /* samples of the impulse response that loudness is measured with */
+/* The original looked at its delays before it moved them, so all of these filters
+   but their first number work a sample later than they are written. It is how the
+   voices sound, so they are stored with a 0 after the first number. */
+#define MAX_ME (CST_CG_MAX_ME + 4)
+#define MAX_PULSES 16
+
+/* Four floats side by side, where the processor can. */
+#if defined(__GNUC__) && (defined(__SSE__) || defined(__ARM_NEON) || defined(__ARM_NEON__))
+#define SIDE_BY_SIDE
+typedef float v4 __attribute__((vector_size(16)));
 #endif
 
-#ifdef UNDER_CE
-#define SPEED_HACK
-/* This is one of those other things you shouldn't do, but it makes
-   CG voices in flowm fast enough on my phone */
-#define double float
-#endif
+static const float pade[STAGES + 1] = { 1.0f, 0.4999273f, 0.1067005f, 0.01170221f, 0.0005656279f };
 
-#include "cst_vc.h"
-#include "cst_cg.h"
-#include "cst_mlsa.h"
+struct cst_vocoder_struct {
+    /* the delays of the filter: [coefficient][stage]. First, as it has to be aligned */
+    float d[CST_CG_MCEP + 1][STAGES];
+    float d1[STAGES + 1], pt1[STAGES + 1], pt2[STAGES + 1];
 
+    int framel;
+    float rate, alpha, beta, gain;
+    unsigned int seed;
+    int started;
+    float period, count;
+    float c[CST_CG_MCEP];
 
-static cst_wave *synthesis_body(const cst_track *params, 
-                                const cst_track *str, 
-                                double fs, double framem,
-                                cst_cg_db *cg_db,
-                                cst_audio_streaming_info *asi,
-                                int mlsa_speed_param);
+    float to_cep[CST_CG_MCEP][IR];
+    float inverse[IR];
 
-cst_wave *mlsa_resynthesis(const cst_track *params, 
-                           const cst_track *str, 
-                           cst_cg_db *cg_db,
-                           cst_audio_streaming_info *asi,
-                           int mlsa_speed_param)
+    int me_num, me_order;
+    float h[CST_CG_STR][MAX_ME];
+    float noise[MAX_ME + CST_VOCODER_MAX_FRAME];
+    int num_pulses;
+    int pulse_at[MAX_PULSES];
+    float pulse[MAX_PULSES];
+
+    void *memory;
+};
+
+/* The table for energy(): what each mel-cepstral coefficient adds to the plain cepstrum */
+static void make_table(cst_vocoder *v)
 {
-    /* Resynthesizes a wave from given track */
-    cst_wave *wave = 0;
-    int sr = cg_db->sample_rate;
-    double shift;
+    float g[IR], d[IR];
+    const float a = -v->alpha, b = 1 - a * a;
+    int i, j, k;
 
-    if (params->num_frames > 1)
-        shift = 1000.0*(params->times[1]-params->times[0]);
-    else
-        shift = 5.0;
-
-    wave = synthesis_body(params,str,sr,shift,cg_db,asi,mlsa_speed_param);
-
-    return wave;
+    for (k = 0; k < CST_CG_MCEP; k++)
+    {
+        memset(g, 0, sizeof(g));
+        memset(d, 0, sizeof(d));
+        for (i = k; i >= 0; i--)
+        {
+            d[0] = g[0];
+            g[0] = (i == k ? 1.0f : 0.0f) + a * d[0];
+            d[1] = g[1];
+            g[1] = b * d[0] + a * d[1];
+            for (j = 2; j < IR; j++)
+            {
+                d[j] = g[j];
+                g[j] = d[j - 1] + a * (d[j] - g[j - 1]);
+            }
+        }
+        for (j = 0; j < IR; j++)
+            v->to_cep[k][j] = j ? j * g[j] : g[j];
+    }
+    for (j = 1; j < IR; j++)
+        v->inverse[j] = 1.0f / j;
 }
 
-static cst_wave *synthesis_body(const cst_track *params, /* f0 + mcep */
-                                const cst_track *str,
-                                double fs,	/* sampling frequency (Hz) */
-                                double framem,	/* frame size */
-                                cst_cg_db *cg_db,
-                                cst_audio_streaming_info *asi,
-                                int mlsa_speed_param)
+/* Logarithm of the energy of the impulse response that belongs to a mel-cepstrum */
+static float energy(const cst_vocoder *v, const float *mc)
 {
-    long t, pos;
-    int framel, i;
-    double f0;
-    VocoderSetup vs;
-    cst_wave *wave = 0;
-    double *mcep;
-    int stream_mark;
-    int rc = CST_AUDIO_STREAM_CONT;
-    int num_mcep;
-    double ffs = fs;
+    float c[IR], h[IR], sum = 1.0f, x;
+    int i, j, k, n;
 
-    num_mcep = params->num_channels-1;
-    if ((num_mcep > mlsa_speed_param) &&
-        ((num_mcep - mlsa_speed_param) > 4))
-        /* Basically ignore some of the higher coeffs */
-        /* It'll sound worse, but it will be faster */
-        num_mcep -= mlsa_speed_param;
-    framel = (int)(0.5 + (framem * ffs / 1000.0)); /* 80 for 16KHz */
-    init_vocoder(ffs, framel, num_mcep, &vs, cg_db);
-
-    if (str != NULL)
-        vs.gauss = MFALSE;
-
-    /* synthesize waveforms by MLSA filter */
-    wave = new_wave();
-    cst_wave_resize(wave,params->num_frames * framel,1);
-    wave->sample_rate = fs; 
-
-    mcep = cst_alloc(double,num_mcep+1);
-
-    for (t = 0, stream_mark = pos = 0; 
-         (rc == CST_AUDIO_STREAM_CONT) && (t < params->num_frames);
-         t++) 
+    for (j = 0; j < IR; j++)
+        c[j] = 0.0f;
+    for (k = 0; k + 5 <= CST_CG_MCEP; k += 5)
     {
-        f0 = (double)params->frames[t][0];
-        for (i=1; i<num_mcep+1; i++)
-            mcep[i-1] = params->frames[t][i];
-        mcep[i-1] = 0;
+        const float *t0 = v->to_cep[k], *t1 = v->to_cep[k + 1], *t2 = v->to_cep[k + 2];
+        const float *t3 = v->to_cep[k + 3], *t4 = v->to_cep[k + 4];
+        const float m0 = mc[k], m1 = mc[k + 1], m2 = mc[k + 2], m3 = mc[k + 3], m4 = mc[k + 4];
+        for (j = 0; j < IR; j++)
+            c[j] += m0 * t0[j] + m1 * t1[j] + m2 * t2[j] + m3 * t3[j] + m4 * t4[j];
+    }
 
-        if (str)
-            vocoder(f0, mcep, str->frames[t], num_mcep, cg_db, &vs, wave, &pos);
-        else
-            vocoder(f0, mcep, NULL, num_mcep, cg_db, &vs, wave, &pos);
-
-        if (asi && (pos-stream_mark > asi->min_buffsize))
+    /* c[k] has k in it already */
+    h[0] = 1.0f;
+    for (n = 1; n < IR; n++)
+    {
+        float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        for (i = 1; i + 4 <= n + 1; i += 4)
         {
-            rc=(*asi->asc)(wave,stream_mark,pos-stream_mark,0,asi);
-            stream_mark = pos;
+            s0 += c[i] * h[n - i];
+            s1 += c[i + 1] * h[n - i - 1];
+            s2 += c[i + 2] * h[n - i - 2];
+            s3 += c[i + 3] * h[n - i - 3];
+        }
+        for (; i <= n; i++)
+            s0 += c[i] * h[n - i];
+        x = (s0 + s1 + s2 + s3) * v->inverse[n];
+        h[n] = x;
+        sum += x * x;
+    }
+    return 2 * c[0] + logf(sum);
+}
+
+/* Mel-cepstrum -> coefficients of the filter, with the postfilter that makes the voice clearer */
+static void coefficients(const cst_vocoder *v, const float *mc, float *b)
+{
+    float mc2[CST_CG_MCEP], e;
+    int k;
+
+    b[CST_CG_MCEP - 1] = mc[CST_CG_MCEP - 1];
+    for (k = CST_CG_MCEP - 2; k >= 0; k--)
+        b[k] = mc[k] - v->alpha * b[k + 1];
+
+    if (v->beta > 0)
+    {
+        e = energy(v, mc);
+        b[1] -= v->beta * v->alpha * mc[2];
+        for (k = 2; k < CST_CG_MCEP; k++)
+            b[k] *= 1 + v->beta;
+        for (k = 0; k < CST_CG_MCEP - 1; k++)
+            mc2[k] = b[k] + v->alpha * b[k + 1];
+        mc2[k] = b[k];
+        b[0] += 0.5f * (e - energy(v, mc2));
+    }
+}
+
+cst_vocoder *new_vocoder(const cst_cg_db *db, float alpha, unsigned int seed)
+{
+    void *memory = cst_alloc(char, sizeof(cst_vocoder) + 15);
+    cst_vocoder *v = (cst_vocoder *)(((size_t)memory + 15) & ~(size_t)15);
+    int i, j;
+
+    v->memory = memory;
+    v->rate = db->sample_rate;
+    v->framel = (int)(0.5f + db->frame_advance * db->sample_rate);
+    if (v->framel > CST_VOCODER_MAX_FRAME)
+        v->framel = CST_VOCODER_MAX_FRAME;
+    v->alpha = alpha;
+    v->beta = db->mlsa_beta;
+    v->gain = db->gain != 0.0f ? db->gain : 1.0f;
+    if (db->sample_rate == 8000)
+        v->gain = 2.0f; /* 8KHz voices are too quiet: this is probably not general */
+    v->seed = seed;
+    v->me_num = db->ME_num < CST_CG_STR ? db->ME_num : CST_CG_STR;
+    v->me_order = db->ME_order + 1;
+    for (i = 0; i < v->me_num; i++)
+        for (j = 0; j < db->ME_order; j++)
+            v->h[i][j ? j + 1 : 0] = db->me_h[i][j];
+    make_table(v);
+    return v;
+}
+
+void delete_vocoder(cst_vocoder *v)
+{
+    if (v)
+        cst_free(v->memory);
+}
+
+/* The excitation of one frame: shaped pulses plus shaped noise */
+static void excite(cst_vocoder *v, float inc, const float *str, float *x)
+{
+    float hp[MAX_ME], hn[MAX_ME], s;
+    const int order = v->me_order, n = v->framel;
+    float *noise = v->noise + order - 1;
+    unsigned int seed = v->seed;
+    int i, j, k, first, last;
+
+    for (i = 0; i < order; i++)
+    {
+        float p = 0, q = 0;
+        for (j = 0; j < v->me_num; j++)
+        {
+            p += str[j] * v->h[j][i];
+            q += v->h[j][i];
+        }
+        hp[i] = p;
+        hn[i] = q - p;
+    }
+
+    for (i = 0; i < n; i++)
+    {
+        seed = seed * 1103515245u + 12345u;
+        noise[i] = (seed & 0x40000000u) ? 1.0f : -1.0f;
+        x[i] = 0;
+        if (v->period != 0.0f)
+        {
+            v->count += 1.0f;
+            if (v->count >= v->period)
+            {
+                if (v->num_pulses < MAX_PULSES)
+                {
+                    v->pulse_at[v->num_pulses] = i;
+                    v->pulse[v->num_pulses++] = sqrtf(v->period);
+                }
+                v->count -= v->period;
+            }
+            v->period += inc;
         }
     }
-    wave->num_samples = pos;
+    v->seed = seed;
 
-    if (asi && (rc == CST_AUDIO_STREAM_CONT))
-    {   /* drain the last part of the waveform */
-        (*asi->asc)(wave,stream_mark,pos-stream_mark,1,asi);
-    }
-
-    /* memory free */
-    cst_free(mcep);
-    free_vocoder(&vs);
-
-    if (rc == CST_AUDIO_STREAM_STOP)
+    for (k = 0; k + 4 <= order; k += 4)
     {
-        delete_wave(wave);
-        return NULL;
+        const float h0 = hn[k], h1 = hn[k + 1], h2 = hn[k + 2], h3 = hn[k + 3];
+        const float *q = noise - k;
+        for (i = 0; i < n; i++)
+            x[i] += h0 * q[i] + h1 * q[i - 1] + h2 * q[i - 2] + h3 * q[i - 3];
     }
-    else
-        return wave;
+    for (; k < order; k++)
+        for (i = 0; i < n; i++)
+            x[i] += hn[k] * noise[i - k];
+    memmove(v->noise, v->noise + n, sizeof(float) * (order - 1));
+
+    for (j = k = 0; j < v->num_pulses; j++)
+    {
+        first = v->pulse_at[j] < 0 ? 0 : v->pulse_at[j];
+        last = v->pulse_at[j] + order < n ? v->pulse_at[j] + order : n;
+        s = v->pulse[j];
+        for (i = first; i < last; i++)
+            x[i] += s * hp[i - v->pulse_at[j]];
+        if (v->pulse_at[j] + order > n) /* goes on in the next frame */
+        {
+            v->pulse_at[k] = v->pulse_at[j] - n;
+            v->pulse[k++] = s;
+        }
+    }
+    v->num_pulses = k;
 }
 
-static void init_vocoder(double fs, int framel, int m, 
-                         VocoderSetup *vs, cst_cg_db *cg_db)
+int vocoder_frame(cst_vocoder *v, float f0, const float *mcep, const float *str, float *out)
 {
-    /* initialize global parameter */
-    vs->fprd = framel;
-    vs->iprd = 1;
-    vs->seed = 1;
-#ifdef SPEED_HACK
-    /* This makes it about 25% faster and sounds basically the same */
-    vs->pd   = 4;
+    float target[CST_CG_MCEP], c[CST_CG_MCEP], step[CST_CG_MCEP];
+    float d1[STAGES + 1], pt1[STAGES + 1], pt2[STAGES + 1];
+    float p = f0 != 0.0f ? v->rate / f0 : 0.0f, inc = 0.0f, gain, gain_step, x, sum;
+    const float a = v->alpha, aa = 1 - a * a, per = 1.0f / v->framel;
+    int i, j, k;
+
+    if (!v->started)
+    {
+        v->started = 1;
+        v->period = v->count = p;
+        coefficients(v, mcep, v->c);
+        return 0;
+    }
+
+    coefficients(v, mcep, target);
+    for (k = 0; k < CST_CG_MCEP; k++)
+    {
+        c[k] = v->c[k];
+        step[k] = (target[k] - c[k]) * per;
+    }
+    if (v->period != 0.0f && p != 0.0f)
+        inc = (p - v->period) * per;
+    else
+    {
+        v->count = p;
+        v->period = 0.0f;
+    }
+
+    excite(v, inc, str, out);
+
+    memcpy(d1, v->d1, sizeof(d1));
+    memcpy(pt1, v->pt1, sizeof(pt1));
+    memcpy(pt2, v->pt2, sizeof(pt2));
+    gain = expf(c[0]) * v->gain;
+    gain_step = expf(step[0]);
+
+    for (i = 0; i < v->framel; i++)
+    {
+        x = out[i] * gain;
+        gain *= gain_step;
+
+        /* first coefficient */
+        sum = 0;
+        for (j = STAGES; j >= 1; j--)
+        {
+            float t;
+            d1[j] = aa * pt1[j - 1] + a * d1[j];
+            pt1[j] = d1[j] * c[1];
+            t = pt1[j] * pade[j];
+            x += (j & 1) ? t : -t;
+            sum += t;
+        }
+        pt1[0] = x;
+        x += sum;
+
+        /* all others. Row k is the delay of coefficient k + 1 */
+        {
+#ifdef SIDE_BY_SIDE
+            v4 *d = (v4 *)v->d;
+            const v4 va = { a, a, a, a }, in = { pt2[0], pt2[1], pt2[2], pt2[3] };
+            v4 prev = aa * in + va * d[0], y = { 0, 0, 0, 0 }, t;
+            d[0] = prev;
+            for (k = 2; k < CST_CG_MCEP; k++)
+            {
+                t = d[k - 1] + va * (d[k] - prev);
+                y += t * c[k];
+                d[k - 1] = prev;
+                prev = t;
+                c[k] += step[k];
+            }
+            d[CST_CG_MCEP - 1] = prev;
+            pt2[1] = y[0]; pt2[2] = y[1]; pt2[3] = y[2]; pt2[4] = y[3];
 #else
-    vs->pd   = 5;
+            float *d = v->d[0];
+            float p0 = aa * pt2[0] + a * d[0], p1 = aa * pt2[1] + a * d[1];
+            float p2 = aa * pt2[2] + a * d[2], p3 = aa * pt2[3] + a * d[3];
+            float y0 = 0, y1 = 0, y2 = 0, y3 = 0, t0, t1, t2, t3, ck;
+            d[0] = p0; d[1] = p1; d[2] = p2; d[3] = p3;
+            for (d += STAGES, k = 2; k < CST_CG_MCEP; k++, d += STAGES)
+            {
+                ck = c[k];
+                t0 = d[0] + a * (d[4] - p0);
+                t1 = d[1] + a * (d[5] - p1);
+                t2 = d[2] + a * (d[6] - p2);
+                t3 = d[3] + a * (d[7] - p3);
+                d[0] = p0; d[1] = p1; d[2] = p2; d[3] = p3;
+                y0 += t0 * ck; y1 += t1 * ck; y2 += t2 * ck; y3 += t3 * ck;
+                p0 = t0; p1 = t1; p2 = t2; p3 = t3;
+                c[k] = ck + step[k];
+            }
+            d[0] = p0; d[1] = p1; d[2] = p2; d[3] = p3;
+            pt2[1] = y0; pt2[2] = y1; pt2[3] = y2; pt2[4] = y3;
 #endif
-
-    vs->next =1;
-    vs->gauss = MTRUE;
-
-    /* Pade' approximants */
-    vs->pade[ 0]=1.0;
-    vs->pade[ 1]=1.0; vs->pade[ 2]=0.0;
-    vs->pade[ 3]=1.0; vs->pade[ 4]=0.0;      vs->pade[ 5]=0.0;
-    vs->pade[ 6]=1.0; vs->pade[ 7]=0.0;      vs->pade[ 8]=0.0;      vs->pade[ 9]=0.0;
-    vs->pade[10]=1.0; vs->pade[11]=0.4999273; vs->pade[12]=0.1067005; vs->pade[13]=0.01170221; vs->pade[14]=0.0005656279;
-    vs->pade[15]=1.0; vs->pade[16]=0.4999391; vs->pade[17]=0.1107098; vs->pade[18]=0.01369984; vs->pade[19]=0.0009564853;
-    vs->pade[20]=0.00003041721;
-
-    vs->rate = fs;
-    vs->c = cst_alloc(double,3 * (m + 1) + 3 * (vs->pd + 1) + vs->pd * (m + 2));
-   
-    vs->p1 = -1;
-    vs->sw = 0;
-    vs->x  = 0x55555555;
-   
-    /* for postfiltering */
-    vs->mc = NULL;
-    vs->o  = 0;
-    vs->d  = NULL;
-    vs->irleng= 64;
-   
-    /* for MIXED EXCITATION */
-    vs->ME_order = cg_db->ME_order;
-    vs->ME_num = cg_db->ME_num;
-    vs->hpulse = cst_alloc(double,vs->ME_order);
-    vs->hnoise = cst_alloc(double,vs->ME_order);
-    vs->xpulsesig = cst_alloc(double,vs->ME_order);
-    vs->xnoisesig = cst_alloc(double,vs->ME_order);
-    vs->h = cg_db->me_h;
-
-    return;
-}
-
-static double plus_or_minus_one()
-{
-    /* Randomly return 1 or -1 */
-    /* not sure rand() is portable */
-    if (rand() > RAND_MAX/2.0)
-        return 1.0;
-    else
-        return -1.0;
-}
-
-static void vocoder(double p, double *mc, 
-                    const float *str,
-                    int m, cst_cg_db *cg_db,
-                    VocoderSetup *vs, cst_wave *wav, long *pos)
-{
-    double inc, x, e1, e2;
-    int i, j, k; 
-    double xpulse, xnoise;
-    double fxpulse, fxnoise;
-    float gain=1.0;
-
-    if (cg_db->gain != 0.0)
-        gain = cg_db->gain;
-   
-    if (str != NULL)     /* MIXED-EXCITATION */
-    {
-        /* Copy in str's and build hpulse and hnoise for this frame */
-        for (i=0; i<vs->ME_order; i++)
-        {
-            vs->hpulse[i] = vs->hnoise[i] = 0.0;
-            for (j=0; j<vs->ME_num; j++)
-            {
-                vs->hpulse[i] += str[j] * vs->h[j][i];
-                vs->hnoise[i] += (1 - str[j]) * vs->h[j][i];
-            }
         }
+        sum = pt2[1] * pade[1] + pt2[2] * pade[2] + pt2[3] * pade[3] + pt2[4] * pade[4];
+        x += pt2[1] * pade[1] - pt2[2] * pade[2] + pt2[3] * pade[3] - pt2[4] * pade[4];
+        pt2[0] = x;
+        out[i] = x + sum;
+        c[1] += step[1];
     }
 
-    if (p != 0.0)
-	p = vs->rate / p;  /* f0 -> pitch */
-   
-    if (vs->p1 < 0) {
-	if (vs->gauss & (vs->seed != 1)) 
-	    vs->next = srnd((unsigned)vs->seed);
-         
-	vs->p1   = p;
-	vs->pc   = vs->p1;
-	vs->cc   = vs->c + m + 1;
-	vs->cinc = vs->cc + m + 1;
-	vs->d1   = vs->cinc + m + 1;
-
-	mc2b(mc, vs->c, m, cg_db->mlsa_alpha);
-
-	if (cg_db->mlsa_beta > 0.0 && m > 1) {
-	    e1 = b2en(vs->c, m, cg_db->mlsa_alpha, vs);
-	    vs->c[1] -= cg_db->mlsa_beta * cg_db->mlsa_alpha * mc[2];
-	    for (k=2;k<=m;k++)
-		vs->c[k] *= (1.0 + cg_db->mlsa_beta);
-	    e2 = b2en(vs->c, m, cg_db->mlsa_alpha, vs);
-	    vs->c[0] += log(e1/e2)/2;
-	}
-
-	return;
-    }
-
-    mc2b(mc, vs->cc, m, cg_db->mlsa_alpha); 
-
-    if (cg_db->mlsa_beta>0.0 && m > 1) {
-	e1 = b2en(vs->cc, m, cg_db->mlsa_alpha, vs);
-	vs->cc[1] -= cg_db->mlsa_beta * cg_db->mlsa_alpha * mc[2];
-	for (k = 2; k <= m; k++)
-	    vs->cc[k] *= (1.0 + cg_db->mlsa_beta);
-	e2 = b2en(vs->cc, m, cg_db->mlsa_alpha, vs);
-	vs->cc[0] += log(e1 / e2) / 2.0;
-    }
-
-    for (k=0; k<=m; k++)
-	vs->cinc[k] = (vs->cc[k] - vs->c[k]) *
-	    (double)vs->iprd / (double)vs->fprd;
-
-    if (vs->p1!=0.0 && p!=0.0) {
-	inc = (p - vs->p1) * (double)vs->iprd / (double)vs->fprd;
-    } else {
-	inc = 0.0;
-	vs->pc = p;
-	vs->p1 = 0.0;
-    }
-
-    for (j = vs->fprd, i = (vs->iprd + 1) / 2; j--;) {
-	if (vs->p1 == 0.0) {
-	    if (vs->gauss)
-		x = (double) nrandom(vs);
-	    else
-		x = plus_or_minus_one();
-            if (str != NULL)             /* MIXED EXCITATION */
-            {
-                xnoise = x;
-                xpulse = 0.0;
-            }
-	} else {
-	    if ((vs->pc += 1.0) >= vs->p1) {
-		x = sqrt (vs->p1);
-		vs->pc = vs->pc - vs->p1;
-	    } else 
-                x = 0.0;
-
-            if (str != NULL)  /* MIXED EXCITATION */
-            {
-                xpulse = x;
-                xnoise = plus_or_minus_one();
-            }
-	}
-
-        /* MIXED EXCITATION */
-        /* The real work -- apply shaping filters to pulse and noise */
-        if (str != NULL)
-        {
-            fxpulse = fxnoise = 0.0;
-            for (k=vs->ME_order-1; k>0; k--)
-            {
-                fxpulse += vs->hpulse[k] * vs->xpulsesig[k];
-                fxnoise += vs->hnoise[k] * vs->xnoisesig[k];
-
-                vs->xpulsesig[k] = vs->xpulsesig[k-1];
-                vs->xnoisesig[k] = vs->xnoisesig[k-1];
-            }
-            fxpulse += vs->hpulse[0] * xpulse;
-            fxnoise += vs->hnoise[0] * xnoise;
-            vs->xpulsesig[0] = xpulse;
-            vs->xnoisesig[0] = xnoise;
-
-            x = fxpulse + fxnoise; /* excitation is pulse plus noise */
-        }
-
-        if (cg_db->sample_rate == 8000)
-            /* 8KHz voices are too quiet: this is probably not general */
-            x *= exp(vs->c[0])*2.0;
-        else
-            x *= exp(vs->c[0])*gain;
-
-	x = mlsadf(x, vs->c, m, cg_db->mlsa_alpha, vs->pd, vs->d1, vs);
-
-        wav->samples[*pos] = (short)x;
-	*pos += 1;
-
-	if (!--i) {
-	    vs->p1 += inc;
-	    for (k = 0; k <= m; k++) vs->c[k] += vs->cinc[k];
-	    i = vs->iprd;
-	}
-    }
-   
-    vs->p1 = p;
-    memmove(vs->c,vs->cc,sizeof(double)*(m+1));
-   
-    return;
+    memcpy(v->d1, d1, sizeof(d1));
+    memcpy(v->pt1, pt1, sizeof(pt1));
+    memcpy(v->pt2, pt2, sizeof(pt2));
+    memcpy(v->c, target, sizeof(target));
+    v->period = p;
+    return v->framel;
 }
-
-static double mlsadf(double x, double *b, int m, double a, int pd, double *d, VocoderSetup *vs)
-{
-
-   vs->ppade = &(vs->pade[pd*(pd+1)/2]);
-    
-   x = mlsadf1 (x, b, m, a, pd, d, vs);
-   x = mlsadf2 (x, b, m, a, pd, &d[2*(pd+1)], vs);
-
-   return(x);
-}
-
-static double mlsadf1(double x, double *b, int m, double a, int pd, double *d, VocoderSetup *vs)
-{
-   double v, out = 0.0, *pt, aa;
-   int i;
-
-   aa = 1 - a*a;
-   pt = &d[pd+1];
-
-   for (i=pd; i>=1; i--) {
-      d[i] = aa*pt[i-1] + a*d[i];
-      pt[i] = d[i] * b[1];
-      v = pt[i] * vs->ppade[i];
-      x += (1 & i) ? v : -v;
-      out += v;
-   }
-
-   pt[0] = x;
-   out += x;
-
-   return(out);
-}
-
-static double mlsadf2 (double x, double *b, int m, double a, int pd, double *d, VocoderSetup *vs)
-{
-  double v, out = 0.0, *pt;
-  int i;
-    
-   pt = &d[pd * (m+2)];
-
-   for (i=pd; i>=1; i--) {
-       pt[i] = mlsafir (pt[i-1], b, m, a, &d[(i-1)*(m+2)]);
-
-       v = pt[i] * vs->ppade[i];
-
-       x  += (1&i) ? v : -v;
-       out += v;
-   }
-    
-   pt[0] = x;
-   out  += x;
-
-   return(out);
-}
-
-static double mlsafir (double x, double *b, int m, double a, double *d)
-{  
-   double y = 0.0;
-   double aa;
-   int i;
-
-   aa = 1 - a*a;
-
-   d[0] = x;
-   d[1] = aa*d[0] + a*d[1];
-   for (i=2; i<= m; i++) {
-      d[i] = d[i] + a*(d[i+1]-d[i-1]);
-      y += d[i]*b[i];
-   }
-
-   for (i=m+1; i>1; i--) 
-      d[i] = d[i-1];
-
-   return(y);
-}
-
-static double nrandom (VocoderSetup *vs)
-{
-   if (vs->sw == 0) {
-      vs->sw = 1;
-      do {
-         vs->r1 = 2.0 * rnd(&vs->next) - 1.0;
-         vs->r2 = 2.0 * rnd(&vs->next) - 1.0;
-         vs->s  = vs->r1 * vs->r1 + vs->r2 * vs->r2;
-      } while (vs->s > 1 || vs->s == 0);
-
-      vs->s = sqrt (-2 * log(vs->s) / vs->s);
-      
-      return(vs->r1*vs->s);
-   }
-   else {
-      vs->sw = 0;
-      
-      return (vs->r2*vs->s);
-   }
-}
-
-static double rnd (unsigned long *next)
-{
-   double r;
-
-   *next = *next * 1103515245L + 12345;
-   r = (*next / 65536L) % 32768L;
-
-   return(r/RANDMAX); 
-}
-
-static unsigned long srnd ( unsigned long seed )
-{
-   return(seed);
-}
-
-/* mc2b : transform mel-cepstrum to MLSA digital fillter coefficients */
-static void mc2b (double *mc, double *b, int m, double a)
-{
-   b[m] = mc[m];
-    
-   for (m--; m>=0; m--)
-      b[m] = mc[m] - a * b[m+1];
-   
-   return;
-}
-
-
-static double b2en (double *b, int m, double a, VocoderSetup *vs)
-{
-   double en;
-   int k;
-   
-   if (vs->o<m) {
-      if (vs->mc != NULL)
-          cst_free(vs->mc);
-    
-      vs->mc = cst_alloc(double,(m + 1) + 2 * vs->irleng);
-      vs->cep = vs->mc + m+1;
-      vs->ir  = vs->cep + vs->irleng;
-   }
-
-   b2mc(b, vs->mc, m, a);
-   freqt(vs->mc, m, vs->cep, vs->irleng-1, -a, vs);
-   c2ir(vs->cep, vs->irleng, vs->ir, vs->irleng);
-   en = 0.0;
-   
-   for (k=0;k<vs->irleng;k++)
-      en += vs->ir[k] * vs->ir[k];
-
-   return(en);
-}
-
-
-/* b2bc : transform MLSA digital filter coefficients to mel-cepstrum */
-static void b2mc (double *b, double *mc, int m, double a)
-{
-  double d, o;
-        
-  d = mc[m] = b[m];
-  for (m--; m>=0; m--) {
-    o = b[m] + a * d;
-    d = b[m];
-    mc[m] = o;
-  }
-  
-  return;
-}
-
-/* freqt : frequency transformation */
-static void freqt (double *c1, int m1, double *c2, int m2, double a, VocoderSetup *vs)
-{
-   int i, j;
-   double b;
-    
-   if (vs->d==NULL) {
-      vs->size = m2;
-      vs->d    = cst_alloc(double,vs->size + vs->size + 2);
-      vs->g    = vs->d+vs->size+1;
-   }
-
-   if (m2>vs->size) {
-       cst_free(vs->d);
-      vs->size = m2;
-      vs->d    = cst_alloc(double,vs->size + vs->size + 2);
-      vs->g    = vs->d+vs->size+1;
-   }
-    
-   b = 1-a*a;
-   for (i=0; i<m2+1; i++)
-      vs->g[i] = 0.0;
-
-   for (i=-m1; i<=0; i++) {
-      if (0 <= m2)
-         vs->g[0] = c1[-i]+a*(vs->d[0]=vs->g[0]);
-      if (1 <= m2)
-         vs->g[1] = b*vs->d[0]+a*(vs->d[1]=vs->g[1]);
-      for (j=2; j<=m2; j++)
-         vs->g[j] = vs->d[j-1]+a*((vs->d[j]=vs->g[j])-vs->g[j-1]);
-   }
-
-   memmove(c2,vs->g,sizeof(double)*(m2+1));
-   
-   return;
-}
-
-/* c2ir : The minimum phase impulse response is evaluated from the minimum phase cepstrum */
-static void c2ir (double *c, int nc, double *h, int leng)
-{
-   int n, k, upl;
-   double  d;
-
-   h[0] = exp(c[0]);
-   for (n=1; n<leng; n++) {
-      d = 0;
-      upl = (n>=nc) ? nc-1 : n;
-      for (k=1; k<=upl; k++)
-         d += k*c[k]*h[n-k];
-      h[n] = d/n;
-   }
-   
-   return;
-}
-
-static void free_vocoder(VocoderSetup *vs)
-{
-
-    cst_free(vs->c);
-    cst_free(vs->mc);
-    cst_free(vs->d);
- 
-    vs->c = NULL;
-    vs->mc = NULL;
-    vs->d = NULL;
-    vs->ppade = NULL;
-    vs->cc = NULL;
-    vs->cinc = NULL;
-    vs->d1 = NULL;
-    vs->g = NULL;
-    vs->cep = NULL;
-    vs->ir = NULL;
-
-    cst_free(vs->hpulse);
-    cst_free(vs->hnoise);
-    cst_free(vs->xpulsesig);
-    cst_free(vs->xnoisesig);
-
-   
-    return;
-}
-

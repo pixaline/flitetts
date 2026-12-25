@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="FliteSound" inherits="Reference" version="3.6" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		One sound of a [FliteLine].
+	</brief_description>
+	<description>
+		Its knobs do nothing at their defaults. They blend into the sounds beside it over a few hundredths of a second.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+	</methods>
+	<members>
+		<member name="breath" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			1 is a whisper.
+		</member>
+		<member name="bright" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			-1 is dull, 1 is bright.
+		</member>
+		<member name="clarity" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			-1 is mumbled, 1 is crisp.
+		</member>
+		<member name="closed" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			The silence and the release of a crisp t or k.
+		</member>
+		<member name="end" type="float" setter="" getter="get_end">
+			When it ends in the line, in seconds.
+		</member>
+		<member name="flutter" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			The tongue taps once in a short sound, and again and again in a long one, as in a rolled r.
+		</member>
+		<member name="frames" type="PoolIntArray" setter="set_frames" getter="get_frames" default="PoolIntArray(  )">
+			Frames of 5 ms for each of its three parts, before [member length].
+		</member>
+		<member name="is_pause" type="bool" setter="" getter="is_pause" default="false">
+			
+		</member>
+		<member name="is_vowel" type="bool" setter="" getter="is_vowel" default="false">
+			
+		</member>
+		<member name="length" type="float" setter="_set_knob" getter="_get_knob" default="1.0">
+			How long, 1 is as the voice says it.
+		</member>
+		<member name="loud" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			1 is about 9 dB louder.
+		</member>
+		<member name="melody" type="float" setter="_set_knob" getter="_get_knob" default="1.0">
+			How much of the voice's own melody is left: 0 is flat, 2 is lively.
+		</member>
+		<member name="mix" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			How much of [member mix_with] is in it, from 0 to 1.
+		</member>
+		<member name="mix_with" type="String" setter="set_mix_with" getter="get_mix_with" default="&quot;&quot;">
+			A second sound, see [member mix].
+		</member>
+		<member name="nasal" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			From 0 to 1, in vowels.
+		</member>
+		<member name="pitch" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			Semitones up or down.
+		</member>
+		<member name="rasp" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			From 0 to 1.
+		</member>
+		<member name="shake" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			From 0 to 1.
+		</member>
+		<member name="size" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			Size of the mouth: -1 is a child, 1 is a giant.
+		</member>
+		<member name="sound" type="String" setter="" getter="get_sound" default="&quot;&quot;">
+			Name, without its stress.
+		</member>
+		<member name="start" type="float" setter="" getter="get_start">
+			When it starts in the line, in seconds.
+		</member>
+		<member name="steady" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			1 keeps the timbre the same for the whole sound, instead of gliding from and to the ones beside it. See [member timbre].
+		</member>
+		<member name="stress" type="int" setter="" getter="get_stress" default="0">
+			1 if its syllable is stressed.
+		</member>
+		<member name="timbre" type="PoolRealArray" setter="set_timbre" getter="get_timbre" default="PoolRealArray(  )">
+			What [member steady] holds on to, from [method FliteVoice.get_timbre] or a mixture of several. Empty for its own.
+		</member>
+		<member name="whistle" type="float" setter="_set_knob" getter="_get_knob" default="0.0">
+			1 replaces the voice by a whistle, three octaves above it.
+		</member>
+		<member name="word" type="int" setter="" getter="get_word" default="-1">
+			Index of the word it is in, -1 in a pause.
+		</member>
+	</members>
+	<constants>
+	</constants>
+</class>

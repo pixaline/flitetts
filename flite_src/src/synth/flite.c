@@ -77,7 +77,7 @@ int flite_init()
 
 int flite_voice_dump(cst_voice *voice, const char *filename)
 {
-    return cst_cg_dump_voice(voice,filename);
+    return FALSE; /* see cst_cg_write_voice() */
 }
 
 cst_voice *flite_voice_load(const char *filename)

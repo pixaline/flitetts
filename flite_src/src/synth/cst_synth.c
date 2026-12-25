@@ -509,9 +509,8 @@ cst_utterance *default_lexical_insertion(cst_utterance *u)
             else
             {
                 dp = 1;
-                if (cst_streq(val_string(vpn),
-                              ffeature_string(word,"p.R:Token.parent.phones")))
-                    phones = NULL; /* Already given these phones */
+                if (item_prev(item_as(word,"Token")))
+                    phones = NULL; /* Already given to the first word of this token */
                 else
                     phones = val_readlist_string(val_string(vpn));
             }
