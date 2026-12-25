@@ -47,7 +47,7 @@
 #define _CST_CG_H__
 
 /* Modified for Godot (2026): one kind of voice, the compact file that
-   Kemoverse/VoiceTest/compact_voice.py makes. It is in memory whole, or stays in its
+   tools/make_voice8.py makes. It is in memory whole, or stays in its
    file and is read part by part while speaking. The dictionary is in it too. */
 
 #include "cst_hrg.h"

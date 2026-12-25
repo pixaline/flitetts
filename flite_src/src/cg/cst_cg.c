@@ -74,7 +74,7 @@ typedef struct cg_answer_struct {
     unsigned int when;
 } cg_answer;
 
-/* cst_cg_feat.which, the same numbers as in VoiceTest/compact_voice.py */
+/* cst_cg_feat.which, the same numbers as in tools/make_voice8.py */
 enum {
     AT_STATE_INDEX, AT_STATE_RINDEX, AT_STATE_PLACE,
     AT_PHONE_INDEX, AT_PHONE_RINDEX, AT_PHONE_PLACE,

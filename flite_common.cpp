@@ -110,7 +110,7 @@ cst_voice *open_voice(const String &p_path, bool p_stream) {
 	unsigned int bytes = 0;
 	const int version = cst_cg_header(header, &num_words, &bytes);
 	ERR_FAIL_COND_V_MSG(version == 0, nullptr, "Flite: not a .voice8 file: " + p_path + ".");
-	ERR_FAIL_COND_V_MSG(version != CST_CG_VERSION, nullptr, vformat("Flite: %s is version %d of the voice format, this engine reads version %d. VoiceTest/compact_voice.py converts it.", p_path, version, CST_CG_VERSION));
+	ERR_FAIL_COND_V_MSG(version != CST_CG_VERSION, nullptr, vformat("Flite: %s is version %d of the voice format, this engine reads version %d. Make it again with the tools/make_voice8.py that came with the module.", p_path, version, CST_CG_VERSION));
 	ERR_FAIL_COND_V_MSG(f->get_len() < bytes, nullptr, "Flite: a part of the voice is missing: " + p_path + ".");
 
 	Vector<unsigned int> words; // only while opening

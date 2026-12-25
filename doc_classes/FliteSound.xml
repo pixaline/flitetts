@@ -33,10 +33,10 @@
 			Frames of 5 ms for each of its three parts, before [member length].
 		</member>
 		<member name="is_pause" type="bool" setter="" getter="is_pause" default="false">
-			
+			Whether it is a pause between words, or the silence at an end of the line.
 		</member>
 		<member name="is_vowel" type="bool" setter="" getter="is_vowel" default="false">
-			
+			Whether it is a vowel.
 		</member>
 		<member name="length" type="float" setter="_set_knob" getter="_get_knob" default="1.0">
 			How long, 1 is as the voice says it.

@@ -7,7 +7,7 @@
 		Turns text into sounds, and sounds into a [FliteLine] whose every sound can be changed before it is made into audio.
 		[codeblock]
 		var voice = FliteVoice.new()
-		voice.open("res://voices/slt.voice8")
+		voice.open("res://voices/cmu_us_slt.voice8")
 		var line = voice.plan(voice.read("Hello there!"))
 		line.add("pitch", 3)
 		$Player.stream = line.make()
@@ -26,7 +26,7 @@
 		<method name="get_copyright" qualifiers="const">
 			<return type="String" />
 			<description>
-				The notice of the voice's authors, to be shown with a game that has it.
+				The notice of the voice's authors, to be shown with a project that has it.
 			</description>
 		</method>
 		<method name="get_mix_rate" qualifiers="const">
@@ -86,7 +86,9 @@
 			<argument index="1" name="models" type="int" default="1" />
 			<argument index="2" name="stream" type="bool" default="false" />
 			<description>
-				Opens a [code].voice8[/code] file. It has the voice and its dictionary. Voices that are opened from the same file share it in memory, until the last of them is freed. With [code]stream[/code], most of it stays in the file and is read while speaking: that takes far less memory, for devices that have little. An object can open one voice. [code]models[/code] has no effect any more. The files need to be in the export filter, such as [code]*.voice8[/code]. Returns an [enum Error], also for a file that was made for another version of the engine; [code]compact_voice.py[/code] converts those.
+				Opens a [code].voice8[/code] file, which has the voice and its dictionary. The path can be any that [File] reads: [code]res://[/code], also inside an exported [code].pck[/code], [code]user://[/code], or one of the system. For an exported project, add [code]*.voice8[/code] to the filter for non-resource files in the export preset.
+				Voices that are opened from the same file share it in memory, until the last of them is freed. With [code]stream[/code], most of it stays in the file and is read while speaking, which sounds the same: about 40 KB of memory instead of the size of the file, for devices that have little. The file stays open then.
+				An object can open one voice. [code]models[/code] has no effect. Returns an [enum Error], also for a file that was made for another version of the module. [code]tools/make_voice8.py[/code] in the module's folder makes the files, from Flite's [code].flitevox[/code] voices.
 			</description>
 		</method>
 		<method name="plan">
@@ -107,7 +109,7 @@
 			<return type="void" />
 			<argument index="0" name="entries" type="PoolStringArray" />
 			<description>
-				Words that this voice says in a certain way, such as [code]"godot : g ow0 d ow1"[/code]. Replaces the ones before.
+				Words that this voice says in a certain way, such as [code]"godot : g ow0 d ow1"[/code]: the word, then its sounds, with 1 after a stressed vowel and 0 after the others. Replaces the ones before.
 			</description>
 		</method>
 	</methods>

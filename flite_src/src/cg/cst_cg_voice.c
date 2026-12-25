@@ -39,7 +39,7 @@
 /*************************************************************************/
 /*  Modified for Godot (2026): rewritten for a compact file with one model   */
 /*  in 8 bits and the dictionary. Its parts are used where they are, or read */
-/*  from the file when they are needed. Made by VoiceTest/compact_voice.py.  */
+/*  from the file when they are needed. Made by tools/make_voice8.py.        */
 /*************************************************************************/
 
 #include "cst_cg.h"
