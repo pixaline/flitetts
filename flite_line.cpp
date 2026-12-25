@@ -112,8 +112,9 @@ void FliteSound::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "stress", PROPERTY_HINT_NONE, "", read_only), "", "get_stress");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "is_vowel", PROPERTY_HINT_NONE, "", read_only), "", "is_vowel");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "is_pause", PROPERTY_HINT_NONE, "", read_only), "", "is_pause");
-	ADD_PROPERTY(PropertyInfo(Variant::REAL, "start", PROPERTY_HINT_NONE, "", read_only), "", "get_start");
-	ADD_PROPERTY(PropertyInfo(Variant::REAL, "end", PROPERTY_HINT_NONE, "", read_only), "", "get_end");
+	// No usage: the editor asks every class for its default values, and these need a line.
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "start", PROPERTY_HINT_NONE, "", 0), "", "get_start");
+	ADD_PROPERTY(PropertyInfo(Variant::REAL, "end", PROPERTY_HINT_NONE, "", 0), "", "get_end");
 	ADD_PROPERTY(PropertyInfo(Variant::POOL_INT_ARRAY, "frames"), "set_frames", "get_frames");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "mix_with"), "set_mix_with", "get_mix_with");
 	ADD_PROPERTY(PropertyInfo(Variant::POOL_REAL_ARRAY, "timbre"), "set_timbre", "get_timbre");
